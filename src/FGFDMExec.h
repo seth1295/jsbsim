@@ -207,6 +207,11 @@ class JSBSIM_API FGFDMExec : public FGJSBBase
 
 public:
 
+  /// Native one-step loads in body axes (lbf and lbf*ft). prepare() queues loads
+  /// before Run(); they are consumed once, not latched into a future frame.
+  void SetSurfaceContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
+    surfaceForce=force; surfaceMoment=moment; surfaceQueued=true;
+  }
   /// Default constructor
   FGFDMExec(FGPropertyManager* root = nullptr, std::shared_ptr<unsigned int> fdmctr = nullptr);
 
@@ -633,6 +638,8 @@ public:
   int  SRand(void) const { return RandomSeed; }
 
 private:
+  FGColumnVector3 surfaceForce, surfaceMoment;
+  bool surfaceQueued=false;
   unsigned int Frame;
   unsigned int IdFDM;
   int disperse;
