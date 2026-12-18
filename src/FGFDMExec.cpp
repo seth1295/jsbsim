@@ -575,13 +575,6 @@ void FGFDMExec::LoadInputs(unsigned int idx)
     Aircraft->in.GroundMoment  = GroundReactions->GetMoments();
     Aircraft->in.ExternalMoment = ExternalReactions->GetMoments();
     Aircraft->in.BuoyantMoment = BuoyantForces->GetMoments();
-    if (surfaceQueued) {
-      if (!holding && !IntegrationSuspended()) {
-        Aircraft->in.ExternalForce += surfaceForce;
-        Aircraft->in.ExternalMoment += surfaceMoment;
-      }
-      surfaceQueued=false;
-    }
     break;
   case eAccelerations:
     Accelerations->in.J        = MassBalance->GetJ();

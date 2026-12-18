@@ -50,17 +50,7 @@ set(OBJECT_LIBS $<BUILD_INTERFACE:Atmosphere>
                 $<BUILD_INTERFACE:Propulsion>
                 $<BUILD_INTERFACE:Xml>)
 
-option(JSBSIM_SURFACE_CONTACT "Build the native convex surface-contact batch" OFF)
 add_library(libJSBSim ${SOURCES})
-if(JSBSIM_SURFACE_CONTACT)
-  find_package(Bullet REQUIRED)
-  target_sources(libJSBSim PRIVATE contact/FGSurfaceContact.cpp)
-  target_include_directories(libJSBSim PRIVATE ${BULLET_INCLUDE_DIRS})
-  target_link_libraries(libJSBSim PRIVATE ${BULLET_COLLISION_LIBRARY} ${BULLET_MATH_LIBRARY})
-  add_executable(surface_contact_fixture ../tests/surface_contact/check.cpp)
-  target_link_libraries(surface_contact_fixture PRIVATE libJSBSim)
-  install(FILES contact/FGSurfaceContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
-endif()
 target_link_libraries(libJSBSim PRIVATE ${OBJECT_LIBS})
 
 if(SYSTEM_EXPAT AND NOT BUILD_SHARED_LIBS)

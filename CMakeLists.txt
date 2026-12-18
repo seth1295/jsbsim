@@ -41,10 +41,6 @@ endif(CXXTEST_FOUND)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(src)
-if(JSBSIM_SURFACE_CONTACT)
-  enable_testing()
-  add_test(NAME native_surface_contact COMMAND surface_contact_fixture ${PROJECT_SOURCE_DIR})
-endif()
 
 ################################################################################
 # Documentation                                                                #
