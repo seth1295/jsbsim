@@ -414,6 +414,17 @@ bool FGFDMExec::Run(void)
     ChildFDM->Run();
   }
 
+#ifdef JSBSIM_SWEPT_CONTACT
+  if(sweptImpactQueued) {
+    if(!holding && !IntegrationSuspended() && !GetHoldDown()) {
+      const auto& local=Propagate->GetTl2i();
+      const FGColumnVector3 rates=Propagate->GetTb2i()*Propagate->GetPQRi();
+      Propagate->SetInertialVelocity(Propagate->GetInertialVelocity()+local*sweptVelocityDelta);
+      Propagate->SetInertialRates(rates+local*sweptAngularDelta);
+    }
+    sweptImpactQueued=false;
+  }
+#endif
   IncrTime();
 
   // returns true if success, false if complete

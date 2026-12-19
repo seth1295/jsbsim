@@ -28,6 +28,8 @@ struct ContactStats {
   unsigned constraints=0, staticConstraints=0, movingConstraints=0;
   double earliest=std::numeric_limits<double>::infinity();
   Vec forceNED{}, momentNED{};
+  Hit strongest{};
+  double strongestNormalImpulse=0.;
 };
 // Convex shape topology is checked and prepared once, independent of the FDM
 // instance or world. Offsets are the body's FRD coordinates in metres.

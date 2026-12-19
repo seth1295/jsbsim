@@ -140,11 +140,12 @@ int main(int argc,char** argv) {
     const auto load=QueueTerrain(spin,{}, {beam}, {wall});
     CHECK(load.constraints==1);
     run(spin);
-    CHECK(spin.GetAircraft()->in.ExternalForce.Magnitude()>1.);
+    CHECK(spin.GetPropagate()->GetVel().Magnitude()>.01);
+    CHECK(spin.GetAircraft()->in.ExternalForce.Magnitude()<1.e-9);
     CHECK(spin.GetAircraft()->in.AeroForce.Magnitude()>0.);
     run(spin);
     CHECK(spin.GetAircraft()->in.ExternalForce.Magnitude()<1.e-9);
-    std::cout<<"rotation_coupling load_seen=yes next_step_cleared=yes aero_live=yes set_dt="
+    std::cout<<"rotation_coupling impact_delta_seen=yes no_force_history=yes aero_live=yes set_dt="
       <<spin.GetDeltaT()<<'\n';
     const Vec a{-20,-20,0},b{20,-20,0},c{20,20,0},d{-20,20,0},o{0,0,0};
     const Result r1=scrape(argv[1],{{a,b,c},{a,c,d}});

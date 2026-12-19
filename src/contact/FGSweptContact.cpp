@@ -290,7 +290,7 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
   for(unsigned j=0;j<3;++j)for(unsigned i=0;i<3;++i)motion.basis[j][i]=tb(i+1,j+1);
   auto invI=[&](Vec x){return mul(vec(tb*(ji*(tl*fg(x)))),1./(slug*ft*ft));};
   ContactStats result;
-  Vec dv{},dw{};
+  Vec dv{},dw{},velocityJump{},angularJump{},softForce{},softMoment{};
   std::vector<TargetInWorld> targets;
   for(const auto& surface:surfaces) {
     if(!surface.triangles||surface.triangles->empty())continue;
@@ -351,22 +351,35 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     }
     auto velocity=[&](){return sub(add(add(v,dv),cross(add(w,dw),r)),surfaceVelocity);};
     auto eff=[&](Vec n){return invMass+dot(n,cross(invI(cross(r,n)),r));};
-    auto apply=[&](Vec i) {
-      const Vec j=cross(r,i);
-      dv=add(dv,mul(i,invMass));dw=add(dw,invI(j));
-      result.forceNED=add(result.forceNED,mul(i,1./dt));
-      result.momentNED=add(result.momentNED,mul(j,1./dt));
-    };
     const double vn=dot(velocity(),h.normal);
     const double bias=std::min(.15,.12*std::max(0.,h.penetration-.0005)/dt);
     const double invEffectiveMass=eff(h.normal);
     const bool sustained=h.t==0.&&h.patchArea>eps&&std::abs(vn)<1.5&&h.penetration<.02;
+    // Hard impacts are discontinuous changes in momentum. Feeding J/dt to
+    // a multistep acceleration integrator reuses it in later steps. Slow,
+    // sustained pad loads remain regular forces and can coexist with aero.
+    auto apply=[&](Vec i) {
+      const Vec j=cross(r,i), dv1=mul(i,invMass), dw1=invI(j);
+      const Vec f=mul(i,1./dt), m=mul(j,1./dt);
+      dv=add(dv,dv1);dw=add(dw,dw1);
+      result.forceNED=add(result.forceNED,f);
+      result.momentNED=add(result.momentNED,m);
+      if(sustained) {
+        softForce=add(softForce,f);softMoment=add(softMoment,m);
+      } else {
+        velocityJump=add(velocityJump,dv1);angularJump=add(angularJump,dw1);
+      }
+    };
     const double omega=std::min(110.,.20/dt);
     const double correction=sustained
       ? dt*(omega*omega*h.penetration-1.65*omega*vn)
       : bias-vn;
     const double jn=std::max(0.,correction/invEffectiveMass);
     if(jn<=0.)continue;
+    if(jn>result.strongestNormalImpulse) {
+      result.strongestNormalImpulse=jn;
+      result.strongest=h;
+    }
     apply(mul(h.normal,jn));
     const Vec u=velocity(),tangent=sub(u,mul(h.normal,dot(u,h.normal)));
     const double rate=mag(tangent);
@@ -379,7 +392,10 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     else ++result.staticConstraints;
     result.earliest=std::min(result.earliest,h.t);
   }
-  if(result.constraints) e.SetSweptContactLoad(fg(result.forceNED)/lbf,fg(result.momentNED)/(lbf*ft));
+  if(mag(softForce)>eps||mag(softMoment)>eps)
+    e.SetSweptContactLoad(fg(softForce)/lbf,fg(softMoment)/(lbf*ft));
+  if(mag(velocityJump)>eps||mag(angularJump)>eps)
+    e.SetSweptImpactDelta(fg(velocityJump)/ft,fg(angularJump));
   return result;
 }
 ContactStats QueueTerrain(FGFDMExec& e,Vec cg,const std::vector<Hull>& hulls,

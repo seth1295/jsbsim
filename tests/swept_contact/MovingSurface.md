@@ -19,11 +19,13 @@ kinematic triangle surfaces. It does not transfer or replace FDM ownership.
    pivot. Provide the triangles and pivot as of a common snapshot and the
    time elapsed since that snapshot. Motion is held constant over the small
    substep. No render-time rays or individual airframe point probes are used.
-4. Call `QueueMeshContacts` before `FGFDMExec::Run`; it queues a single native
-   load in NED. Native force aggregation takes the current NED-to-body matrix
-   after propagation and passes the load to the unchanged acceleration model.
-   JSBSim advances attitude and translation. Inputs such as aero, external
-   actuators and the legacy mechanism for wheel/hook suspension are unaffected.
+4. Call `QueueMeshContacts` before `FGFDMExec::Run`. Hard contacts queue a
+   one-shot linear/angular momentum change just before JSBSim propagation.
+   They do not contaminate the multistep acceleration history with a pulse.
+   For slower sustained support, native force aggregation adds a one-step
+   NED load using the post-propagation NED-to-body transform. JSBSim
+   still advances attitude and translation; aerodynamics, external actuators
+   and the legacy wheel/hook suspension inputs are not disabled.
 5. Returned stats count force-producing static and moving constraints. The
    earliest fraction is within that substep; infinity means no force-producing
    contact, not a promise that no surfaces were touching without force.
@@ -43,7 +45,9 @@ use the relative contact-point velocity, including platform angular motion.
 
 No adaptive hard-impact time splitting or complementary constraint system is
 claimed. Rotating/translation conditions are approximations over one short
-physics step, as is the averaged force application. Caller-provided meshes
+physics step. Hard impulses apply at the substep boundary, not at a split
+midstep time of impact; diagnostics report equivalent force (impulse / dt),
+not an actual hard-contact external-force entry. Caller-provided meshes
 must already be bounded nearby and free of duplicate faces; this module is
 not a scene BVH. Unconverged sweeps are reported rather than silently counted
 as a clean miss. Do not rely on this prototype for real flight or engineering.

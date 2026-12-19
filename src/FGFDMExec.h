@@ -213,6 +213,11 @@ public:
   void SetSweptContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
     sweptForceNED=force; sweptMomentNED=moment; sweptQueued=true;
   }
+  /// A discontinuous impact changes momentum, not the acceleration history.
+  /// Inputs are local NED velocity deltas in ft/s and angular deltas in rad/s.
+  void SetSweptImpactDelta(const FGColumnVector3& velocity,const FGColumnVector3& angular) {
+    sweptVelocityDelta=velocity;sweptAngularDelta=angular;sweptImpactQueued=true;
+  }
 #endif
   /// Default constructor
   FGFDMExec(FGPropertyManager* root = nullptr, std::shared_ptr<unsigned int> fdmctr = nullptr);
@@ -643,6 +648,8 @@ private:
 #ifdef JSBSIM_SWEPT_CONTACT
   FGColumnVector3 sweptForceNED, sweptMomentNED;
   bool sweptQueued=false;
+  FGColumnVector3 sweptVelocityDelta, sweptAngularDelta;
+  bool sweptImpactQueued=false;
 #endif
   unsigned int Frame;
   unsigned int IdFDM;
