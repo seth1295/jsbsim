@@ -47,12 +47,18 @@ INCLUDES
 #include "models/FGOutput.h"
 #include "models/FGInput.h"
 #include "math/FGTemplateFunc.h"
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+#include "contact/FGStructuralContact.h"
+#endif
 
 /*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 FORWARD DECLARATIONS
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*/
 
 namespace JSBSim {
+#ifdef JSBSIM_NATIVE_SUSPENSION
+namespace Suspension { class Mount; }
+#endif
 
 class FGScript;
 class FGTrim;
@@ -207,6 +213,25 @@ class JSBSIM_API FGFDMExec : public FGJSBBase
 
 public:
 
+#ifdef JSBSIM_SWEPT_CONTACT
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Structural::Boundary& GetStructuralContact() {return structuralContact;}
+#endif
+  // One-frame local NED loads (lbf and lbf*ft). The propagated body transform
+  // is applied at the eAircraft aggregation stage, not by a second solver.
+  void SetSweptContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
+    sweptForceNED=force; sweptMomentNED=moment; sweptQueued=true;
+  }
+  /// A discontinuous impact changes momentum, not the acceleration history.
+  /// Inputs are local NED velocity deltas in ft/s and angular deltas in rad/s.
+  void SetSweptImpactDelta(const FGColumnVector3& velocity,const FGColumnVector3& angular) {
+    sweptVelocityDelta=velocity;sweptAngularDelta=angular;sweptImpactQueued=true;
+  }
+#endif
+#ifdef JSBSIM_NATIVE_SUSPENSION
+  void SetSuspensionMount(std::shared_ptr<Suspension::Mount> mount) { suspensionMount=std::move(mount); }
+  const std::shared_ptr<Suspension::Mount>& GetSuspensionMount() const { return suspensionMount; }
+#endif
   /// Default constructor
   FGFDMExec(FGPropertyManager* root = nullptr, std::shared_ptr<unsigned int> fdmctr = nullptr);
 
@@ -633,6 +658,18 @@ public:
   int  SRand(void) const { return RandomSeed; }
 
 private:
+#ifdef JSBSIM_SWEPT_CONTACT
+  FGColumnVector3 sweptForceNED, sweptMomentNED;
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Structural::Boundary structuralContact;
+#endif
+  bool sweptQueued=false;
+  FGColumnVector3 sweptVelocityDelta, sweptAngularDelta;
+  bool sweptImpactQueued=false;
+#endif
+#ifdef JSBSIM_NATIVE_SUSPENSION
+  std::shared_ptr<Suspension::Mount> suspensionMount;
+#endif
   unsigned int Frame;
   unsigned int IdFDM;
   int disperse;
