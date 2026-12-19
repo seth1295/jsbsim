@@ -20,6 +20,11 @@ elseif(DEFINED ENV{GITHUB_RUN_NUMBER})
   set(VERSION_MESSAGE " [GitHub build $ENV{GITHUB_RUN_NUMBER}/commit $ENV{GITHUB_SHA}]")
 endif()
 
+if(JSBSIM_SWEPT_CONTACT)
+  # Every object library includes FGFDMExec.h; all must use the same layout.
+  add_compile_definitions(JSBSIM_SWEPT_CONTACT)
+endif()
+
 add_subdirectory(initialization)
 add_subdirectory(input_output)
 add_subdirectory(math)
@@ -51,6 +56,12 @@ set(OBJECT_LIBS $<BUILD_INTERFACE:Atmosphere>
                 $<BUILD_INTERFACE:Xml>)
 
 add_library(libJSBSim ${SOURCES})
+if(JSBSIM_SWEPT_CONTACT)
+  target_sources(libJSBSim PRIVATE contact/FGSweptContact.cpp)
+  target_compile_definitions(libJSBSim PUBLIC JSBSIM_SWEPT_CONTACT)
+  install(FILES contact/FGSweptContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
+endif()
+
 target_link_libraries(libJSBSim PRIVATE ${OBJECT_LIBS})
 
 if(SYSTEM_EXPAT AND NOT BUILD_SHARED_LIBS)

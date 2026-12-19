@@ -575,6 +575,15 @@ void FGFDMExec::LoadInputs(unsigned int idx)
     Aircraft->in.GroundMoment  = GroundReactions->GetMoments();
     Aircraft->in.ExternalMoment = ExternalReactions->GetMoments();
     Aircraft->in.BuoyantMoment = BuoyantForces->GetMoments();
+#ifdef JSBSIM_SWEPT_CONTACT
+    if (sweptQueued) {
+      if (!holding && !IntegrationSuspended()) {
+        Aircraft->in.ExternalForce += Propagate->GetTl2b() * sweptForceNED;
+        Aircraft->in.ExternalMoment += Propagate->GetTl2b() * sweptMomentNED;
+      }
+      sweptQueued=false;
+    }
+#endif
     break;
   case eAccelerations:
     Accelerations->in.J        = MassBalance->GetJ();

@@ -40,7 +40,14 @@ if(CXXTEST_FOUND)
 endif(CXXTEST_FOUND)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+option(JSBSIM_SWEPT_CONTACT "Build the native swept contact prototype" OFF)
 add_subdirectory(src)
+if(JSBSIM_SWEPT_CONTACT)
+  enable_testing()
+  add_executable(native_swept_fixture tests/swept_contact/check.cpp)
+  target_link_libraries(native_swept_fixture PRIVATE libJSBSim)
+  add_test(NAME native_swept_fixture COMMAND native_swept_fixture ${PROJECT_SOURCE_DIR})
+endif()
 
 ################################################################################
 # Documentation                                                                #

@@ -207,6 +207,13 @@ class JSBSIM_API FGFDMExec : public FGJSBBase
 
 public:
 
+#ifdef JSBSIM_SWEPT_CONTACT
+  // One-frame local NED loads (lbf and lbf*ft). The propagated body transform
+  // is applied at the eAircraft aggregation stage, not by a second solver.
+  void SetSweptContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
+    sweptForceNED=force; sweptMomentNED=moment; sweptQueued=true;
+  }
+#endif
   /// Default constructor
   FGFDMExec(FGPropertyManager* root = nullptr, std::shared_ptr<unsigned int> fdmctr = nullptr);
 
@@ -633,6 +640,10 @@ public:
   int  SRand(void) const { return RandomSeed; }
 
 private:
+#ifdef JSBSIM_SWEPT_CONTACT
+  FGColumnVector3 sweptForceNED, sweptMomentNED;
+  bool sweptQueued=false;
+#endif
   unsigned int Frame;
   unsigned int IdFDM;
   int disperse;

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#include "FGSweptContact.h"
+#include "../FGFDMExec.h"
+#include "../models/FGMassBalance.h"
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <stdexcept>
+
+namespace JSBSim::SweptContact {
+namespace {
+constexpr double eps=1.e-9, skin=1.e-4, ft=.3048, slug=14.5939029372, lbf=4.4482216152605;
+constexpr double inf=std::numeric_limits<double>::infinity();
+Vec add(Vec a,Vec b){return {a[0]+b[0],a[1]+b[1],a[2]+b[2]};}
+Vec sub(Vec a,Vec b){return {a[0]-b[0],a[1]-b[1],a[2]-b[2]};}
+Vec mul(Vec a,double s){return {a[0]*s,a[1]*s,a[2]*s};}
+double dot(Vec a,Vec b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+Vec cross(Vec a,Vec b){return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};}
+double mag(Vec a){return std::sqrt(dot(a,a));}
+Vec unit(Vec a){return mul(a,1./mag(a));}
+Vec vec(const FGColumnVector3& a){return {a(1),a(2),a(3)};}
+FGColumnVector3 fg(Vec a){return {a[0],a[1],a[2]};}
+void finite(Vec a){ if(!std::isfinite(dot(a,a))) throw std::invalid_argument("nonfinite coordinate"); }
+
+struct CompiledHull {
+  const Hull& mesh;
+  double radius=0;
+  std::vector<Vec> edges, normals;
+  explicit CompiledHull(const Hull& hull):mesh(hull) {
+    if(hull.vertices.size()<4||hull.faces.size()<4)
+      throw std::invalid_argument("hull must be a closed outward convex polyhedron");
+    auto axisUnique=[](std::vector<Vec>& axes, Vec n) {
+      if(std::none_of(axes.begin(),axes.end(),[&](Vec v){return std::abs(dot(n,v))>1.-1.e-12;}))
+        axes.push_back(n);
+    };
+    for(Vec p:hull.vertices){ finite(p); radius=std::max(radius,mag(p)); }
+    struct Edge { Vec normal; int count=0, winding=0; bool seam=false; };
+    std::map<std::pair<unsigned,unsigned>,Edge> topology;
+    for(Face f:hull.faces) {
+      for(auto i:f) if(i>=hull.vertices.size()) throw std::invalid_argument("face index out of range");
+      auto a=hull.vertices[f[0]], b=hull.vertices[f[1]], c=hull.vertices[f[2]];
+      Vec n=cross(sub(b,a),sub(c,a));
+      if(mag(n)<eps) throw std::invalid_argument("degenerate hull face");
+      n=unit(n);
+      double hi=-inf,lo=inf;
+      for(Vec p:hull.vertices) {
+        double x=dot(n,sub(p,a));hi=std::max(hi,x);lo=std::min(lo,x);
+      }
+      if(hi>1.e-7||lo>-1.e-9) throw std::invalid_argument("nonconvex, zero-volume or inward hull");
+      axisUnique(normals,n);
+      for(int i=0;i<3;++i) {
+        unsigned u=f[i],v=f[(i+1)%3];
+        auto& e=topology[{std::min(u,v),std::max(u,v)}];
+        if(e.count&&dot(n,e.normal)>1.-1.e-12)e.seam=true;
+        e.normal=n;++e.count;e.winding+=u<v?1:-1;
+      }
+    }
+    for(const auto& item:topology) {
+      if(item.second.count!=2||item.second.winding)
+        throw std::invalid_argument("hull is not an oriented closed mesh");
+      if(!item.second.seam)
+        axisUnique(edges,unit(sub(hull.vertices[item.first.first],hull.vertices[item.first.second])));
+    }
+  }
+};
+
+struct Target {
+  std::array<Vec,3> p, edges;
+  Vec n;
+  explicit Target(const Triangle& t):p{t.a,t.b,t.c},edges{sub(t.b,t.a),sub(t.c,t.b),sub(t.a,t.c)} {
+    for(Vec v:p) finite(v);
+    const auto a=cross(edges[0],edges[1]);
+    if(mag(a)<eps)throw std::invalid_argument("degenerate terrain triangle");
+    n=unit(a);
+    for(Vec& e:edges)e=unit(e);
+  }
+};
+struct Pose {
+  const Motion& m;
+  Vec origin,axis;
+  double c=1,s=0;
+  Pose(const Motion& motion,double t):m(motion),origin(add(m.origin,mul(m.displacement,t))) {
+    double rad=mag(m.angularSweep);
+    if(rad>eps){axis=mul(m.angularSweep,1./rad);c=std::cos(rad*t);s=std::sin(rad*t);}
+    else axis={1,0,0};
+  }
+  Vec dir(Vec v) const {
+    Vec x=add(add(mul(m.basis[0],v[0]),mul(m.basis[1],v[1])),mul(m.basis[2],v[2]));
+    return add(add(mul(x,c),mul(cross(axis,x),s)),mul(axis,(1-c)*dot(axis,x)));
+  }
+};
+
+struct Gap { double d=-inf; Vec n{}; };
+Gap separate(const CompiledHull& h, const Pose& q,const Target& target,std::vector<Vec>& v) {
+  v.clear();
+  for(Vec p:h.mesh.vertices)v.push_back(add(q.origin,q.dir(p)));
+  Gap result;
+  auto project=[&](Vec n) {
+    if(dot(n,n)<1.e-20)return;
+    n=unit(n);
+    double aLo=inf,aHi=-inf,bLo=inf,bHi=-inf;
+    for(Vec p:v){double x=dot(n,sub(p,target.p[0]));aLo=std::min(aLo,x);aHi=std::max(aHi,x);}
+    for(Vec p:target.p){double x=dot(n,sub(p,target.p[0]));bLo=std::min(bLo,x);bHi=std::max(bHi,x);}
+    double plus=aLo-bHi,minus=bLo-aHi;
+    if(plus>=minus){if(plus>result.d)result={plus,n};}
+    else if(minus>result.d)result={minus,mul(n,-1)};
+  };
+  project(target.n);
+  for(Vec n:h.normals)project(q.dir(n));
+  for(Vec e:h.edges) {
+    Vec r=q.dir(e);
+    for(Vec k:target.edges)project(cross(r,k));
+  }
+  return result;
+}
+
+std::vector<Vec> clip(const std::vector<Vec>& polygon,Vec n,Vec p,double limit) {
+  std::vector<Vec> out;
+  if(polygon.empty())return out;
+  Vec a=polygon.back();
+  double x=dot(n,sub(a,p))-limit;
+  for(Vec b:polygon){
+    const double y=dot(n,sub(b,p))-limit;
+    if((x<=0)!=(y<=0))out.push_back(add(a,mul(sub(b,a),x/(x-y))));
+    if(y<=0)out.push_back(b);
+    a=b;x=y;
+  }
+  return out;
+}
+
+Vec onTriangle(Vec q,const Target& k) {
+  Vec foot=sub(q,mul(k.n,dot(k.n,sub(q,k.p[0]))));
+  bool inside=true;
+  for(int i=0;i<3;++i)
+    if(dot(cross(k.edges[i],sub(foot,k.p[i])),k.n)<-eps)inside=false;
+  if(inside)return foot;
+  Vec best{};double d=inf;
+  for(int i=0;i<3;++i){
+    Vec a=k.p[i],b=k.p[(i+1)%3],edge=sub(b,a);
+    Vec v=add(a,mul(edge,std::clamp(dot(sub(q,a),edge)/dot(edge,edge),0.,1.)));
+    double l=dot(sub(q,v),sub(q,v));
+    if(l<d){best=v;d=l;}
+  }
+  return best;
+}
+
+Hit witness(const CompiledHull& h, const Target& k,const std::vector<Vec>& v,Gap g,double t,double band=skin) {
+  double area=0;
+  Vec weighted{};
+  if(std::abs(dot(k.n,g.n))>.999) {
+    // Integrate the projected, clipped support polygons; a triangulation
+    // partitions their area, not the number or strength of contact impulses.
+    for(Face f:h.mesh.faces) {
+      std::vector<Vec> poly{v[f[0]],v[f[1]],v[f[2]]};
+      Vec norm=unit(cross(sub(poly[1],poly[0]),sub(poly[2],poly[0])));
+      if(dot(norm,g.n)>-.95)continue;
+      poly=clip(poly,g.n,k.p[0],band+eps);
+      for(int i=0;i<3;++i)poly=clip(poly,cross(k.edges[i],k.n),k.p[i],0);
+      for(std::size_t i=1;i+1<poly.size();++i) {
+        const double a=std::abs(dot(cross(sub(poly[i],poly[0]),sub(poly[i+1],poly[0])),k.n))*.5;
+        Vec p=mul(add(add(poly[0],poly[i]),poly[i+1]),1./3.);
+        p=sub(p,mul(k.n,dot(k.n,sub(p,k.p[0]))));
+        weighted=add(weighted,mul(p,a));area+=a;
+      }
+    }
+  }
+  if(area>eps)return {t,g.n,mul(weighted,1./area),std::max(0.,-g.d),area};
+  double support=inf;
+  for(Vec p:v)support=std::min(support,dot(g.n,p));
+  // Closest bounded terrain point to the incident support feature.
+  Vec best{};double d=inf;
+  for(Vec p:v)if(dot(g.n,p)<=support+skin) {
+    Vec q=onTriangle(p,k);const double dist=dot(sub(p,q),sub(p,q));
+    if(dist<d){best=q;d=dist;}
+  }
+  return {t,g.n,best,std::max(0.,-g.d),0};
+}
+
+// Derive the support patch independently of triangle-edge SAT axes. Those
+// axes are essential for bounded sweeps, but on a triangulated flat surface
+// the seam is not a physical wall. A slightly wider proximity band gives
+// compliant contact a small hysteresis around zero penetration.
+constexpr double supportBand=.003;
+Hit support(const CompiledHull& h,const Motion& m,const Target& k) {
+  const Hit none{inf,{},{},0,0};
+  const Pose q(m,0.);
+  std::vector<Vec> vertices;
+  vertices.reserve(h.mesh.vertices.size());
+  Vec center{};
+  for(Vec p:h.mesh.vertices) {
+    Vec a=add(q.origin,q.dir(p));
+    vertices.push_back(a);center=add(center,sub(a,k.p[0]));
+  }
+  const Vec n=dot(k.n,center)>=0.?k.n:mul(k.n,-1.);
+  double gap=inf;
+  for(Vec v:vertices)gap=std::min(gap,dot(n,sub(v,k.p[0])));
+  if(gap>supportBand||gap<-.02)return none;
+  auto contact=witness(h,k,vertices,{gap,n},0.,supportBand);
+  return contact.patchArea>eps?contact:none;
+}
+
+Hit sweep(const CompiledHull& h,const Motion& m,const Target& k) {
+  const Hit none{inf,{},{},0,0};
+  for(int i=0;i<3;++i) {
+    double a=m.origin[i],b=a+m.displacement[i];
+    double lo=std::min({k.p[0][i],k.p[1][i],k.p[2][i]});
+    double hi=std::max({k.p[0][i],k.p[1][i],k.p[2][i]});
+    if(std::min(a,b)-h.radius-skin>hi||std::max(a,b)+h.radius+skin<lo)return none;
+  }
+  const double maxAngularTravel=mag(m.angularSweep)*h.radius;
+  std::vector<Vec> vertices;
+  vertices.reserve(h.mesh.vertices.size());
+  double t=0.;
+  for(int i=0;i<512;++i) {
+    Gap g=separate(h,Pose(m,t),k,vertices);
+    if(g.d<=skin+eps)return witness(h,k,vertices,g,t);
+    // A fixed separating axis stays valid for at least gap / maximum projected
+    // point speed. The angular radius bound includes midstep rotation.
+    const double speed=std::abs(dot(g.n,m.displacement))+maxAngularTravel;
+    if(speed<=eps||g.d-skin>speed*(1.-t))return none;
+    t+=.95*(g.d-skin)/speed;
+  }
+  throw std::range_error("sweep did not converge; subdivide the step");
+}
+
+struct Constraint { Hit h; double plane; };
+}
+
+Hit Sweep(const Hull& h,const Motion& m,const Triangle& tri) {
+  finite(m.origin);finite(m.displacement);finite(m.angularSweep);
+  return sweep(CompiledHull(h),m,Target(tri));
+}
+
+ContactStats QueueTerrain(FGFDMExec& e,Vec cg,
+    const std::vector<Hull>& hulls,const std::vector<Triangle>& terrain) {
+  const double dt=e.GetDeltaT();
+  if(dt<=0)return {};
+  finite(cg);
+  const auto p=e.GetPropagate();
+  const auto mass=e.GetMassBalance();
+  const auto tb=p->GetTb2l(), tl=tb.Transposed(), ji=mass->GetJinv();
+  const Vec v=mul(vec(p->GetVel()),ft),w=vec(tb*p->GetPQR());
+  const double invMass=1./(mass->GetMass()*slug);
+  if(!std::isfinite(invMass)||invMass<=0)throw std::invalid_argument("invalid mass");
+  Motion motion;
+  motion.origin=cg;motion.displacement=mul(v,dt);motion.angularSweep=mul(w,dt);
+  for(unsigned j=0;j<3;++j)for(unsigned i=0;i<3;++i)motion.basis[j][i]=tb(i+1,j+1);
+  auto invI=[&](Vec x){return mul(vec(tb*(ji*(tl*fg(x)))),1./(slug*ft*ft));};
+  ContactStats result;
+  Vec dv{},dw{};
+  std::vector<Target> targets;
+  targets.reserve(terrain.size());
+  for(const auto& t:terrain)targets.emplace_back(t);
+  std::vector<Constraint> all;
+  for(const auto& mesh:hulls) {
+    CompiledHull hull(mesh);
+    std::vector<Constraint> constraints;
+    for(const auto& t:targets) {
+      Hit h=support(hull,motion,t);
+      if(!std::isfinite(h.t))h=sweep(hull,motion,t);
+      if(!std::isfinite(h.t))continue;
+      const double plane=dot(h.normal,h.point);
+      auto match=std::find_if(constraints.begin(),constraints.end(),[&](const Constraint& q){
+        return dot(q.h.normal,h.normal)>1.-1.e-6&&std::abs(plane-q.plane)<skin&&std::abs(q.h.t-h.t)<1.e-5;
+      });
+      if(match==constraints.end())constraints.push_back({h,plane});
+      else {
+        auto& q=match->h;
+        const double a=q.patchArea+h.patchArea;
+        if(a>eps)q.point=mul(add(mul(q.point,q.patchArea),mul(h.point,h.patchArea)),1./a);
+        else if(h.point<q.point)q.point=h.point;
+        q.patchArea=a;q.penetration=std::max(q.penetration,h.penetration);
+      }
+    }
+    all.insert(all.end(),constraints.begin(),constraints.end());
+  }
+  std::sort(all.begin(),all.end(),[](const Constraint& a,const Constraint& b){
+    if(a.h.t!=b.h.t)return a.h.t<b.h.t;
+    if(a.h.normal!=b.h.normal)return a.h.normal<b.h.normal;
+    return a.h.point<b.h.point;
+  });
+  for(const auto& c:all) {
+    const auto& h=c.h;
+    const Vec r=sub(h.point,add(cg,mul(motion.displacement,h.t)));
+    auto velocity=[&](){return add(add(v,dv),cross(add(w,dw),r));};
+    auto eff=[&](Vec n){return invMass+dot(n,cross(invI(cross(r,n)),r));};
+    auto apply=[&](Vec i) {
+      const Vec j=cross(r,i);
+      dv=add(dv,mul(i,invMass));dw=add(dw,invI(j));
+      result.forceNED=add(result.forceNED,mul(i,1./dt));
+      result.momentNED=add(result.momentNED,mul(j,1./dt));
+    };
+    const double vn=dot(velocity(),h.normal);
+    const double bias=std::min(.15,.12*std::max(0.,h.penetration-.0005)/dt);
+    const double invEffectiveMass=eff(h.normal);
+    const bool sustained=h.t==0.&&h.patchArea>eps&&std::abs(vn)<1.5&&h.penetration<.02;
+    const double omega=std::min(110.,.20/dt);
+    const double correction=sustained
+      ? dt*(omega*omega*h.penetration-1.65*omega*vn)
+      : bias-vn;
+    const double jn=std::max(0.,correction/invEffectiveMass);
+    if(jn<=0.)continue;
+    apply(mul(h.normal,jn));
+    const Vec u=velocity(),tangent=sub(u,mul(h.normal,dot(u,h.normal)));
+    const double rate=mag(tangent);
+    if(rate>eps) {
+      const Vec n=mul(tangent,1./rate);
+      apply(mul(n,-std::min(rate/eff(n),.45*jn)));
+    }
+    ++result.constraints;
+  }
+  if(result.constraints) e.SetSweptContactLoad(fg(result.forceNED)/lbf,fg(result.momentNED)/(lbf*ft));
+  return result;
+}
+}
