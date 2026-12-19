@@ -53,6 +53,9 @@ FORWARD DECLARATIONS
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%*/
 
 namespace JSBSim {
+#ifdef JSBSIM_NATIVE_SUSPENSION
+namespace Suspension { class Mount; }
+#endif
 
 class FGScript;
 class FGTrim;
@@ -218,6 +221,10 @@ public:
   void SetSweptImpactDelta(const FGColumnVector3& velocity,const FGColumnVector3& angular) {
     sweptVelocityDelta=velocity;sweptAngularDelta=angular;sweptImpactQueued=true;
   }
+#endif
+#ifdef JSBSIM_NATIVE_SUSPENSION
+  void SetSuspensionMount(std::shared_ptr<Suspension::Mount> mount) { suspensionMount=std::move(mount); }
+  const std::shared_ptr<Suspension::Mount>& GetSuspensionMount() const { return suspensionMount; }
 #endif
   /// Default constructor
   FGFDMExec(FGPropertyManager* root = nullptr, std::shared_ptr<unsigned int> fdmctr = nullptr);
@@ -650,6 +657,9 @@ private:
   bool sweptQueued=false;
   FGColumnVector3 sweptVelocityDelta, sweptAngularDelta;
   bool sweptImpactQueued=false;
+#endif
+#ifdef JSBSIM_NATIVE_SUSPENSION
+  std::shared_ptr<Suspension::Mount> suspensionMount;
 #endif
   unsigned int Frame;
   unsigned int IdFDM;

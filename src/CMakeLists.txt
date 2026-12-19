@@ -25,6 +25,10 @@ if(JSBSIM_SWEPT_CONTACT)
   add_compile_definitions(JSBSIM_SWEPT_CONTACT)
 endif()
 
+if(JSBSIM_NATIVE_SUSPENSION)
+  add_compile_definitions(JSBSIM_NATIVE_SUSPENSION)
+endif()
+
 add_subdirectory(initialization)
 add_subdirectory(input_output)
 add_subdirectory(math)
@@ -60,6 +64,14 @@ if(JSBSIM_SWEPT_CONTACT)
   target_sources(libJSBSim PRIVATE contact/FGSweptContact.cpp)
   target_compile_definitions(libJSBSim PUBLIC JSBSIM_SWEPT_CONTACT)
   install(FILES contact/FGSweptContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
+endif()
+
+if(JSBSIM_NATIVE_SUSPENSION)
+  target_sources(libJSBSim PRIVATE contact/FGSuspensionStep.cpp contact/FGSuspensionMount.cpp)
+  target_compile_definitions(libJSBSim PUBLIC JSBSIM_NATIVE_SUSPENSION)
+  target_compile_features(libJSBSim PUBLIC cxx_std_17)
+  install(FILES contact/FGSuspensionStep.h contact/FGSuspensionMount.h contact/FGSweptContact.h
+    DESTINATION include/JSBSim/contact COMPONENT devel)
 endif()
 
 target_link_libraries(libJSBSim PRIVATE ${OBJECT_LIBS})
