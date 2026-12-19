@@ -2,6 +2,7 @@
 #pragma once
 #include "../JSBSim_API.h"
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -11,7 +12,11 @@ class FGFDMExec;
 namespace SweptContact {
 using Vec = std::array<double, 3>;
 using Face = std::array<unsigned, 3>;
-struct Hull { std::vector<Vec> vertices; std::vector<Face> faces; };
+struct Hull { std::vector<Vec> vertices; std::vector<Face> faces;
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  std::uint64_t componentId=0; // zero means unbound
+#endif
+};
 struct Triangle { Vec a, b, c; };
 // NED metres, positive down; basis columns map body FRD to NED.
 // Angular sweep is a world-axis rotation vector in radians over the step.
@@ -41,6 +46,9 @@ struct Surface;
 struct WaterPlane {
   double down=0.; // level in the snapshot's local NED metres
   Vec velocity{}; // current, metres/second in that frame
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Vec cgFRD{}; // CG position relative to fixed body datum, metres
+#endif
 };
 JSBSIM_API ContactStats QueueMeshContacts(FGFDMExec&, Vec, const Assembly&, const std::vector<Surface>&, const WaterPlane* = nullptr);
 class JSBSIM_API Assembly {

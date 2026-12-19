@@ -61,6 +61,10 @@ set(OBJECT_LIBS $<BUILD_INTERFACE:Atmosphere>
 
 add_library(libJSBSim ${SOURCES})
 if(JSBSIM_SWEPT_CONTACT)
+  if(JSBSIM_STRUCTURAL_CONTACT)
+    target_compile_definitions(libJSBSim PUBLIC JSBSIM_STRUCTURAL_CONTACT)
+    install(FILES contact/FGStructuralContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
+  endif()
   target_sources(libJSBSim PRIVATE contact/FGSweptContact.cpp)
   target_compile_definitions(libJSBSim PUBLIC JSBSIM_SWEPT_CONTACT)
   install(FILES contact/FGSweptContact.h DESTINATION include/JSBSim/contact COMPONENT devel)

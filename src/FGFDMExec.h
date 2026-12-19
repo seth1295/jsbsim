@@ -47,6 +47,9 @@ INCLUDES
 #include "models/FGOutput.h"
 #include "models/FGInput.h"
 #include "math/FGTemplateFunc.h"
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+#include "contact/FGStructuralContact.h"
+#endif
 
 /*%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 FORWARD DECLARATIONS
@@ -211,6 +214,9 @@ class JSBSIM_API FGFDMExec : public FGJSBBase
 public:
 
 #ifdef JSBSIM_SWEPT_CONTACT
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Structural::Boundary& GetStructuralContact() {return structuralContact;}
+#endif
   // One-frame local NED loads (lbf and lbf*ft). The propagated body transform
   // is applied at the eAircraft aggregation stage, not by a second solver.
   void SetSweptContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
@@ -654,6 +660,9 @@ public:
 private:
 #ifdef JSBSIM_SWEPT_CONTACT
   FGColumnVector3 sweptForceNED, sweptMomentNED;
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Structural::Boundary structuralContact;
+#endif
   bool sweptQueued=false;
   FGColumnVector3 sweptVelocityDelta, sweptAngularDelta;
   bool sweptImpactQueued=false;

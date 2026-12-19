@@ -431,6 +431,10 @@ bool FGFDMExec::Run(void)
     sweptImpactQueued=false;
   }
 #endif
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  const bool structuralActive = !holding && !IntegrationSuspended();
+  const double structuralDt = GetDeltaT();
+#endif
   IncrTime();
 
   // returns true if success, false if complete
@@ -441,6 +445,9 @@ bool FGFDMExec::Run(void)
     Models[i]->Run(holding);
   }
 
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  structuralContact.Finish(structuralActive,structuralDt);
+#endif
   if (Terminate) success = false;
 
   return success;

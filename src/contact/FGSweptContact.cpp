@@ -424,7 +424,14 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     else ++result.staticConstraints;
     result.earliest=std::min(result.earliest,h.t);
   }
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  Structural::Batch observations;
+  const bool observe=e.GetStructuralContact().Current()!=nullptr && !e.Holding();
+#endif
   if(water) {
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+    if(observe)finite(water->cgFRD);
+#endif
     if(!std::isfinite(water->down))throw std::invalid_argument("invalid water level");
     finite(water->velocity);
     if(assembly.impl->volume>eps) {
@@ -460,6 +467,10 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
         wetVertices.clear();
         for(Vec p:h.mesh.vertices)wetVertices.push_back(add(wetPose.origin,wetPose.dir(p)));
         bool pieceWet=false;
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+        double areaSum=0.;
+        Vec pointSum{}, velocitySum{};
+#endif
         for(Face face:h.mesh.faces) {
           const auto poly=clip({wetVertices[face[0]],wetVertices[face[1]],wetVertices[face[2]]},up,waterOrigin,0.);
           for(std::size_t i=1;i+1<poly.size();++i) {
@@ -478,6 +489,13 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
             // so offset patches can change attitude without adding kinetic energy.
             const Vec r=sub(centre,wetPose.origin), normal=mul(areaVector,1./area);
             const Vec vr=sub(add(add(v,dv),cross(add(w,dw),r)),water->velocity);
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+            if(observe && h.mesh.componentId) {
+              areaSum+=area;
+              pointSum=add(pointSum,mul(r,area));
+              velocitySum=add(velocitySum,mul(vr,area));
+            }
+#endif
             const double flow=dot(vr,normal), speed=mag(vr);
             const Vec viscous=mul(vr,-area*(12.+6.*speed));
             const Vec impact=mul(normal,-area*60.*std::max(0.,flow)*std::max(0.,flow));
@@ -493,6 +511,17 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
             buoyMoment=add(buoyMoment,cross(sub(pressureCentre,wetPose.origin),lift));
           }
         }
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+        if(areaSum>0.) {
+          auto meanFRD=[&](Vec sum) {
+            return Vec{dot(sum,wetPose.dir({1,0,0}))/areaSum,
+                       dot(sum,wetPose.dir({0,1,0}))/areaSum,
+                       dot(sum,wetPose.dir({0,0,1}))/areaSum};
+          };
+          observations.Add({h.mesh.componentId,add(water->cgFRD,meanFRD(pointSum)),
+                            meanFRD(velocitySum),areaSum});
+        }
+#endif
         if(pieceWet)++result.wetPieces;
       }
       // Joint bounds preserve force/torque direction and passive drag. The
@@ -515,6 +544,9 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     e.SetSweptContactLoad(fg(softForce)/lbf,fg(softMoment)/(lbf*ft));
   if(mag(velocityJump)>eps||mag(angularJump)>eps)
     e.SetSweptImpactDelta(fg(velocityJump)/ft,fg(angularJump));
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  if(observe && water)e.GetStructuralContact().Stage(observations);
+#endif
   return result;
 }
 ContactStats QueueTerrain(FGFDMExec& e,Vec cg,const std::vector<Hull>& hulls,
