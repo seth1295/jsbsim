@@ -224,8 +224,13 @@ Hit sweep(const CompiledHull& h,const Motion& m,const Target& k,const Motion* tm
   const Hit none{inf,{},{},0,0};
   if(!candidate(h,m,k,tm))return none;
   const Vec relative=sub(m.displacement,tm?tm->displacement:Vec{});
-  const double maxAngularTravel=mag(m.angularSweep)*h.radius
-    +(tm?mag(tm->angularSweep)*radius(k,tm->origin):0.);
+  const double targetRadius=tm?radius(k,tm->origin):0.;
+  const auto closingBound=[&](Vec n) {
+    // The projected speed from a world-axis rotation is (n x omega) dot r.
+    // Rotation parallel to a separating axis cannot close that axis.
+    return std::abs(dot(n,relative))+mag(cross(n,m.angularSweep))*h.radius
+      +(tm?mag(cross(n,tm->angularSweep))*targetRadius:0.);
+  };
   std::vector<Vec> vertices;
   vertices.reserve(h.mesh.vertices.size());
   double t=0.;
@@ -235,11 +240,33 @@ Hit sweep(const CompiledHull& h,const Motion& m,const Target& k,const Motion* tm
     if(g.d<=skin+eps)return witness(h,geometry,vertices,g,t);
     // A fixed separating axis stays valid for at least gap / maximum projected
     // point speed. The angular radius bound includes midstep rotation.
-    const double speed=std::abs(dot(g.n,relative))+maxAngularTravel;
+    const double speed=closingBound(g.n);
     if(speed<=eps||g.d-skin>speed*(1.-t))return none;
     t+=.95*(g.d-skin)/speed;
   }
-  throw std::range_error("sweep did not converge; subdivide the step");
+  // Grazing separation can make conservative advancement asymptotically
+  // slow. On the remaining interval, certify exclusion using midpoint SAT
+  // and a projected travel bound, resolving the earliest surviving interval
+  // first. At 1 micrometre of uncertainty, report conservative near-contact.
+  struct Interval { double lo,hi; };
+  std::vector<Interval> pending{{t,1.}};
+  constexpr double resolution=1.e-6;
+  unsigned evaluated=0;
+  while(!pending.empty()) {
+    if(++evaluated>65536)throw std::range_error("swept-contact interval budget exceeded");
+    const auto interval=pending.back();
+    pending.pop_back();
+    const double mid=.5*(interval.lo+interval.hi);
+    const Target geometry=tm?moved(k,*tm,mid):k;
+    const Gap g=separate(h,Pose(m,mid),geometry,vertices);
+    const double travel=closingBound(g.n)*.5*(interval.hi-interval.lo);
+    if(g.d>skin+travel+eps)continue;
+    if(travel<=resolution||mid==interval.lo||mid==interval.hi)
+      return witness(h,geometry,vertices,g,mid);
+    pending.push_back({mid,interval.hi});
+    pending.push_back({interval.lo,mid});
+  }
+  return none;
 }
 
 struct Constraint { Hit h; double plane; const Surface* surface; };
