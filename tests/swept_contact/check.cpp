@@ -173,6 +173,31 @@ int main(int argc,char** argv) {
       std::cout<<"deck_relative_friction slower_Fnorth="<<subtractDeck.forceNED[0]
         <<" faster_Fnorth="<<addDeck.forceNED[0]<<'\n';
     }
+    {
+      FGFDMExec e;
+      setup(e,argv[1],1./480);
+      const Assembly pair({box({0,-1,0},{.5,.5,.4}),box({0,1,0},{.5,.5,.4})});
+      const WaterPlane sea{};
+      const auto clear=QueueMeshContacts(e,{0,0,-2},pair,{},&sea);
+      CHECK(clear.wetPieces==0 && clear.waterForceNED==Vec{});
+      const auto partial=QueueMeshContacts(e,{0,0,-.2},pair,{},&sea);
+      const auto deep=QueueMeshContacts(e,{0,0,.4},pair,{},&sea);
+      CHECK(partial.wetPieces==2 && partial.wetArea>0 && partial.wetArea<deep.wetArea);
+      CHECK(partial.waterForceNED[0]<0 && partial.waterForceNED[2]<0);
+      CHECK(deep.waterForceNED[0]<partial.waterForceNED[0] && deep.waterForceNED[2]<partial.waterForceNED[2]);
+      const std::vector<Triangle> dry{{{-20,-20,-1},{20,-20,-1},{20,20,-1}},
+                                    {{-20,-20,-1},{20,20,-1},{-20,20,-1}}};
+      const auto land=QueueMeshContacts(e,{0,0,-.2},pair,{{&dry,{},{},{},0.,.45,false,true}},&sea);
+      CHECK(land.wetPieces==0);
+      const auto dryAgain=QueueMeshContacts(e,{0,0,-2},pair,{},&sea);
+      CHECK(dryAgain.wetPieces==0 && dryAgain.waterForceNED==Vec{});
+      const auto reentry=QueueMeshContacts(e,{0,0,-.2},pair,{},&sea);
+      CHECK(reentry.waterForceNED==partial.waterForceNED);
+      run(e);
+      CHECK(e.GetAircraft()->in.ExternalForce.Magnitude()>1.);
+      std::cout<<"water_level wet_area="<<partial.wetArea<<" more_immersed="<<deep.wetArea
+        <<" drag="<<partial.waterForceNED[0]<<" shore_mask=yes dry_again=yes reentry=yes\n";
+    }
     for(bool deck:{false,true}) {
       FGFDMExec left,right;
       setup(left,argv[1],1./120,true,deck);

@@ -24,7 +24,7 @@ void finite(Vec a){ if(!std::isfinite(dot(a,a))) throw std::invalid_argument("no
 
 struct CompiledHull {
   const Hull& mesh;
-  double radius=0;
+  double radius=0., volume=0.;
   std::vector<Vec> edges, normals;
   explicit CompiledHull(const Hull& hull):mesh(hull) {
     if(hull.vertices.size()<4||hull.faces.size()<4)
@@ -41,6 +41,7 @@ struct CompiledHull {
       auto a=hull.vertices[f[0]], b=hull.vertices[f[1]], c=hull.vertices[f[2]];
       Vec n=cross(sub(b,a),sub(c,a));
       if(mag(n)<eps) throw std::invalid_argument("degenerate hull face");
+      volume+=dot(a,cross(b,c))/6.;
       n=unit(n);
       double hi=-inf,lo=inf;
       for(Vec p:hull.vertices) {
@@ -291,9 +292,13 @@ Hit SweepMoving(const Hull& h,const Motion& m,const Triangle& tri,const Motion& 
 struct Assembly::Impl {
   std::vector<Hull> source;
   std::vector<CompiledHull> compiled;
+  double volume=0.;
   explicit Impl(std::vector<Hull> hs):source(std::move(hs)) {
     compiled.reserve(source.size());
-    for(const Hull& h:source)compiled.emplace_back(h);
+    for(const Hull& h:source) {
+      compiled.emplace_back(h);
+      volume+=compiled.back().volume;
+    }
   }
 };
 Assembly::Assembly(std::vector<Hull> h):impl(std::make_unique<Impl>(std::move(h))) {}
@@ -302,7 +307,7 @@ Assembly::Assembly(Assembly&&) noexcept=default;
 Assembly& Assembly::operator=(Assembly&&) noexcept=default;
 
 ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
-    const std::vector<Surface>& surfaces) {
+    const std::vector<Surface>& surfaces,const WaterPlane* water) {
   const double dt=e.GetDeltaT();
   if(dt<=0)return {};
   finite(cg);
@@ -418,6 +423,93 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     if(c.surface->moving)++result.movingConstraints;
     else ++result.staticConstraints;
     result.earliest=std::min(result.earliest,h.t);
+  }
+  if(water) {
+    if(!std::isfinite(water->down))throw std::invalid_argument("invalid water level");
+    finite(water->velocity);
+    if(assembly.impl->volume>eps) {
+      // Evaluate wet area on the same convex geometry as the solid solver. At
+      // normal motion the midpoint makes entry smooth; forces are computed
+      // anew each substep, including during resurfacing (no latched crash flag).
+      const Pose wetPose(motion,.5);
+      const Vec up{0,0,-1};
+      const Vec waterOrigin{0,0,water->down};
+      Vec drag{}, dragMoment{}, buoy{}, buoyMoment{};
+      const double m=1./invMass;
+      // Game-scale buoyancy. A fully immersed rigid proxy has 2.2 x weight
+      // upward reserve, independent of art scale or actual watertight volume.
+      // Neither water density nor loads represent a specific real vehicle.
+      const double pressure=2.2*m*9.81/assembly.impl->volume;
+      auto isDryTerrain=[&](Vec point) {
+        for(const auto& s:surfaces) if(s.excludesWater&&s.triangles) {
+          for(const auto& t:*s.triangles) {
+            const Vec a=sub(t.b,t.a), b=sub(t.c,t.a), p=sub(point,t.a);
+            const double den=a[0]*b[1]-a[1]*b[0];
+            if(std::abs(den)<eps)continue;
+            const double u=(p[0]*b[1]-p[1]*b[0])/den;
+            const double v=(a[0]*p[1]-a[1]*p[0])/den;
+            if(u>=-eps&&v>=-eps&&u+v<=1.+eps&&t.a[2]+u*a[2]+v*b[2]<water->down-eps)
+              return true;
+          }
+        }
+        return false;
+      };
+      std::vector<Vec> wetVertices;
+      for(const auto& h:assembly.impl->compiled) {
+        if(wetPose.origin[2]+h.radius<=water->down)continue;
+        wetVertices.clear();
+        for(Vec p:h.mesh.vertices)wetVertices.push_back(add(wetPose.origin,wetPose.dir(p)));
+        bool pieceWet=false;
+        for(Face face:h.mesh.faces) {
+          const auto poly=clip({wetVertices[face[0]],wetVertices[face[1]],wetVertices[face[2]]},up,waterOrigin,0.);
+          for(std::size_t i=1;i+1<poly.size();++i) {
+            const Vec a=poly[0], b=poly[i], c=poly[i+1];
+            const Vec areaVector=mul(cross(sub(b,a),sub(c,a)),.5);
+            const double area=mag(areaVector);
+            if(area<=eps)continue;
+            const Vec centre=mul(add(add(a,b),c),1./3.);
+            const double depth=centre[2]-water->down;
+            if(depth<=eps || isDryTerrain(centre))continue;
+            pieceWet=true;
+            result.wetArea+=area;
+            result.wetDepth=std::max(result.wetDepth,std::max({a[2],b[2],c[2]})-water->down);
+            // Only the leading face contributes pressure drag; skin drag keeps
+            // sliding faces coupled. Both terms oppose local wet-surface motion,
+            // so offset patches can change attitude without adding kinetic energy.
+            const Vec r=sub(centre,wetPose.origin), normal=mul(areaVector,1./area);
+            const Vec vr=sub(add(add(v,dv),cross(add(w,dw),r)),water->velocity);
+            const double flow=dot(vr,normal), speed=mag(vr);
+            const Vec viscous=mul(vr,-area*(12.+6.*speed));
+            const Vec impact=mul(normal,-area*60.*std::max(0.,flow)*std::max(0.,flow));
+            const Vec f=add(viscous,impact);
+            drag=add(drag,f);
+            dragMoment=add(dragMoment,cross(r,f));
+            // Integral of linear pressure over the triangle, with its pressure
+            // centroid. Vertical component integrates enclosed displaced volume.
+            const double da=a[2]-water->down, db=b[2]-water->down, dc=c[2]-water->down, ds=da+db+dc;
+            const Vec pressureCentre=mul(add(add(mul(a,ds+da),mul(b,ds+db)),mul(c,ds+dc)),.25/ds);
+            const Vec lift=mul(up,pressure*areaVector[2]*depth);
+            buoy=add(buoy,lift);
+            buoyMoment=add(buoyMoment,cross(sub(pressureCentre,wetPose.origin),lift));
+          }
+        }
+        if(pieceWet)++result.wetPieces;
+      }
+      // Joint bounds preserve force/torque direction and passive drag. The
+      // bounds cover malformed art and a large entry-speed transient, not a
+      // velocity/position clamp. Solid impulses still use the existing solver.
+      auto bound=[&](Vec& force,Vec& moment,double a,double alpha) {
+        const double scale=std::max({1.,mag(force)/(m*a),mag(invI(moment))/alpha});
+        force=mul(force,1./scale);moment=mul(moment,1./scale);
+      };
+      if(buoy[2]>0.) { buoy={};buoyMoment={}; } // no downward 'buoyancy' at a clipped shoreline
+      bound(buoy,buoyMoment,2.2*9.81,18.);
+      bound(drag,dragMoment,95.,35.);
+      result.waterForceNED=add(buoy,drag);
+      result.waterMomentNED=add(buoyMoment,dragMoment);
+      softForce=add(softForce,result.waterForceNED);
+      softMoment=add(softMoment,result.waterMomentNED);
+    }
   }
   if(mag(softForce)>eps||mag(softMoment)>eps)
     e.SetSweptContactLoad(fg(softForce)/lbf,fg(softMoment)/(lbf*ft));

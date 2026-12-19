@@ -28,6 +28,9 @@ struct ContactStats {
   unsigned constraints=0, staticConstraints=0, movingConstraints=0;
   double earliest=std::numeric_limits<double>::infinity();
   Vec forceNED{}, momentNED{};
+  double wetArea=0., wetDepth=0.;
+  unsigned wetPieces=0;
+  Vec waterForceNED{}, waterMomentNED{};
   Hit strongest{};
   double strongestNormalImpulse=0.;
 };
@@ -35,7 +38,11 @@ struct ContactStats {
 // instance or world. Offsets are the body's FRD coordinates in metres.
 class Assembly;
 struct Surface;
-JSBSIM_API ContactStats QueueMeshContacts(FGFDMExec&, Vec, const Assembly&, const std::vector<Surface>&);
+struct WaterPlane {
+  double down=0.; // level in the snapshot's local NED metres
+  Vec velocity{}; // current, metres/second in that frame
+};
+JSBSIM_API ContactStats QueueMeshContacts(FGFDMExec&, Vec, const Assembly&, const std::vector<Surface>&, const WaterPlane* = nullptr);
 class JSBSIM_API Assembly {
 public:
   explicit Assembly(std::vector<Hull>);
@@ -48,7 +55,7 @@ private:
   struct Impl;
   std::unique_ptr<Impl> impl;
   friend ContactStats QueueMeshContacts(FGFDMExec&,Vec,const Assembly&,
-    const std::vector<Surface>&);
+    const std::vector<Surface>&, const WaterPlane*);
 };
 // Ground mesh remains external to FDM. Vertices and pivot are in the same
 // local NED frame as CG, at the published snapshot time. Motion is rigid,
@@ -59,6 +66,7 @@ struct Surface {
   Vec pivot{}, velocity{}, angularVelocity{};
   double elapsed=0., friction=.45;
   bool moving=false;
+  bool excludesWater=false; // terrain footprint, not a deck over the sea
 };
 
 // Diagnostic narrowphase for one closed outward-wound convex hull and a triangle.
