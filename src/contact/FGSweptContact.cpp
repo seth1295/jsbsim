@@ -199,31 +199,55 @@ Hit support(const CompiledHull& h,const Motion& m,const Target& k) {
   return contact.patchArea>eps?contact:none;
 }
 
-Hit sweep(const CompiledHull& h,const Motion& m,const Target& k) {
-  const Hit none{inf,{},{},0,0};
+Vec transform(const Pose& pose,Vec p) {
+  return add(pose.origin,pose.dir(sub(p,pose.m.origin)));
+}
+Target moved(const Target& t,const Motion& m,double f) {
+  const Pose p(m,f);
+  return Target({transform(p,t.p[0]),transform(p,t.p[1]),transform(p,t.p[2])});
+}
+double radius(const Target& k,Vec pivot) {
+  return std::max({mag(sub(k.p[0],pivot)),mag(sub(k.p[1],pivot)),mag(sub(k.p[2],pivot))});
+}
+bool candidate(const CompiledHull& h,const Motion& m,const Target& k,const Motion* tm) {
+  const double angular=tm ? mag(tm->angularSweep)*radius(k,tm->origin) : 0.;
   for(int i=0;i<3;++i) {
-    double a=m.origin[i],b=a+m.displacement[i];
+    double a=m.origin[i], b=a+m.displacement[i];
     double lo=std::min({k.p[0][i],k.p[1][i],k.p[2][i]});
     double hi=std::max({k.p[0][i],k.p[1][i],k.p[2][i]});
-    if(std::min(a,b)-h.radius-skin>hi||std::max(a,b)+h.radius+skin<lo)return none;
+    if(tm){lo+=std::min(0.,tm->displacement[i])-angular;hi+=std::max(0.,tm->displacement[i])+angular;}
+    if(std::min(a,b)-h.radius-supportBand>hi||std::max(a,b)+h.radius+supportBand<lo)return false;
   }
-  const double maxAngularTravel=mag(m.angularSweep)*h.radius;
+  return true;
+}
+Hit sweep(const CompiledHull& h,const Motion& m,const Target& k,const Motion* tm=nullptr) {
+  const Hit none{inf,{},{},0,0};
+  if(!candidate(h,m,k,tm))return none;
+  const Vec relative=sub(m.displacement,tm?tm->displacement:Vec{});
+  const double maxAngularTravel=mag(m.angularSweep)*h.radius
+    +(tm?mag(tm->angularSweep)*radius(k,tm->origin):0.);
   std::vector<Vec> vertices;
   vertices.reserve(h.mesh.vertices.size());
   double t=0.;
   for(int i=0;i<512;++i) {
-    Gap g=separate(h,Pose(m,t),k,vertices);
-    if(g.d<=skin+eps)return witness(h,k,vertices,g,t);
+    const Target geometry=tm?moved(k,*tm,t):k;
+    Gap g=separate(h,Pose(m,t),geometry,vertices);
+    if(g.d<=skin+eps)return witness(h,geometry,vertices,g,t);
     // A fixed separating axis stays valid for at least gap / maximum projected
     // point speed. The angular radius bound includes midstep rotation.
-    const double speed=std::abs(dot(g.n,m.displacement))+maxAngularTravel;
+    const double speed=std::abs(dot(g.n,relative))+maxAngularTravel;
     if(speed<=eps||g.d-skin>speed*(1.-t))return none;
     t+=.95*(g.d-skin)/speed;
   }
   throw std::range_error("sweep did not converge; subdivide the step");
 }
 
-struct Constraint { Hit h; double plane; };
+struct Constraint { Hit h; double plane; const Surface* surface; };
+struct TargetInWorld {
+  Target geometry;
+  const Surface* source;
+  Motion motion;
+};
 }
 
 Hit Sweep(const Hull& h,const Motion& m,const Triangle& tri) {
@@ -231,8 +255,27 @@ Hit Sweep(const Hull& h,const Motion& m,const Triangle& tri) {
   return sweep(CompiledHull(h),m,Target(tri));
 }
 
-ContactStats QueueTerrain(FGFDMExec& e,Vec cg,
-    const std::vector<Hull>& hulls,const std::vector<Triangle>& terrain) {
+Hit SweepMoving(const Hull& h,const Motion& m,const Triangle& tri,const Motion& target) {
+  finite(m.origin);finite(m.displacement);finite(m.angularSweep);
+  finite(target.origin);finite(target.displacement);finite(target.angularSweep);
+  return sweep(CompiledHull(h),m,Target(tri),&target);
+}
+
+struct Assembly::Impl {
+  std::vector<Hull> source;
+  std::vector<CompiledHull> compiled;
+  explicit Impl(std::vector<Hull> hs):source(std::move(hs)) {
+    compiled.reserve(source.size());
+    for(const Hull& h:source)compiled.emplace_back(h);
+  }
+};
+Assembly::Assembly(std::vector<Hull> h):impl(std::make_unique<Impl>(std::move(h))) {}
+Assembly::~Assembly()=default;
+Assembly::Assembly(Assembly&&) noexcept=default;
+Assembly& Assembly::operator=(Assembly&&) noexcept=default;
+
+ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
+    const std::vector<Surface>& surfaces) {
   const double dt=e.GetDeltaT();
   if(dt<=0)return {};
   finite(cg);
@@ -248,22 +291,41 @@ ContactStats QueueTerrain(FGFDMExec& e,Vec cg,
   auto invI=[&](Vec x){return mul(vec(tb*(ji*(tl*fg(x)))),1./(slug*ft*ft));};
   ContactStats result;
   Vec dv{},dw{};
-  std::vector<Target> targets;
-  targets.reserve(terrain.size());
-  for(const auto& t:terrain)targets.emplace_back(t);
+  std::vector<TargetInWorld> targets;
+  for(const auto& surface:surfaces) {
+    if(!surface.triangles||surface.triangles->empty())continue;
+    finite(surface.pivot);finite(surface.velocity);finite(surface.angularVelocity);
+    if(!std::isfinite(surface.elapsed)||surface.elapsed<0.||!std::isfinite(surface.friction)||surface.friction<0.)
+      throw std::invalid_argument("invalid surface motion or friction");
+    Motion elapsed,step;
+    elapsed.origin=surface.pivot;
+    elapsed.displacement=mul(surface.velocity,surface.elapsed);
+    elapsed.angularSweep=mul(surface.angularVelocity,surface.elapsed);
+    step.origin=add(elapsed.origin,elapsed.displacement);
+    step.displacement=mul(surface.velocity,dt);
+    step.angularSweep=mul(surface.angularVelocity,dt);
+    for(const auto& t:*surface.triangles) {
+      Target k(t);
+      if(surface.moving&&surface.elapsed>0.)k=moved(k,elapsed,1.);
+      targets.push_back({k,&surface,step});
+    }
+  }
   std::vector<Constraint> all;
-  for(const auto& mesh:hulls) {
-    CompiledHull hull(mesh);
+  if(!assembly.impl)throw std::invalid_argument("moved-from contact assembly");
+  for(const auto& hull:assembly.impl->compiled) {
     std::vector<Constraint> constraints;
     for(const auto& t:targets) {
-      Hit h=support(hull,motion,t);
-      if(!std::isfinite(h.t))h=sweep(hull,motion,t);
+      const Motion* targetMotion=t.source->moving?&t.motion:nullptr;
+      if(!candidate(hull,motion,t.geometry,targetMotion))continue;
+      Hit h=support(hull,motion,t.geometry);
+      if(!std::isfinite(h.t))h=sweep(hull,motion,t.geometry,targetMotion);
       if(!std::isfinite(h.t))continue;
       const double plane=dot(h.normal,h.point);
       auto match=std::find_if(constraints.begin(),constraints.end(),[&](const Constraint& q){
-        return dot(q.h.normal,h.normal)>1.-1.e-6&&std::abs(plane-q.plane)<skin&&std::abs(q.h.t-h.t)<1.e-5;
+        return q.surface==t.source&&dot(q.h.normal,h.normal)>1.-1.e-6
+          &&std::abs(plane-q.plane)<skin&&std::abs(q.h.t-h.t)<1.e-5;
       });
-      if(match==constraints.end())constraints.push_back({h,plane});
+      if(match==constraints.end())constraints.push_back({h,plane,t.source});
       else {
         auto& q=match->h;
         const double a=q.patchArea+h.patchArea;
@@ -282,7 +344,12 @@ ContactStats QueueTerrain(FGFDMExec& e,Vec cg,
   for(const auto& c:all) {
     const auto& h=c.h;
     const Vec r=sub(h.point,add(cg,mul(motion.displacement,h.t)));
-    auto velocity=[&](){return add(add(v,dv),cross(add(w,dw),r));};
+    Vec surfaceVelocity{};
+    if(c.surface->moving) {
+      const Vec pivot=add(c.surface->pivot,mul(c.surface->velocity,c.surface->elapsed+dt*h.t));
+      surfaceVelocity=add(c.surface->velocity,cross(c.surface->angularVelocity,sub(h.point,pivot)));
+    }
+    auto velocity=[&](){return sub(add(add(v,dv),cross(add(w,dw),r)),surfaceVelocity);};
     auto eff=[&](Vec n){return invMass+dot(n,cross(invI(cross(r,n)),r));};
     auto apply=[&](Vec i) {
       const Vec j=cross(r,i);
@@ -305,11 +372,19 @@ ContactStats QueueTerrain(FGFDMExec& e,Vec cg,
     const double rate=mag(tangent);
     if(rate>eps) {
       const Vec n=mul(tangent,1./rate);
-      apply(mul(n,-std::min(rate/eff(n),.45*jn)));
+      apply(mul(n,-std::min(rate/eff(n),c.surface->friction*jn)));
     }
     ++result.constraints;
+    if(c.surface->moving)++result.movingConstraints;
+    else ++result.staticConstraints;
+    result.earliest=std::min(result.earliest,h.t);
   }
   if(result.constraints) e.SetSweptContactLoad(fg(result.forceNED)/lbf,fg(result.momentNED)/(lbf*ft));
   return result;
 }
+ContactStats QueueTerrain(FGFDMExec& e,Vec cg,const std::vector<Hull>& hulls,
+                          const std::vector<Triangle>& terrain) {
+  return QueueMeshContacts(e,cg,Assembly(hulls),{{&terrain}});
+}
+
 }

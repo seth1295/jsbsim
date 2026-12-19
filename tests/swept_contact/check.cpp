@@ -105,6 +105,30 @@ int main(int argc,char** argv) {
     // infinite triangle plane would be crossed.
     const Triangle distant{{50,1.99,-.2},{51,1.99,-.2},{50,1.99,.2}};
     CHECK(!std::isfinite(Sweep(beam,roll(-angle,angle),distant).t));
+    // Inverse-rotated obstacle: both endpoints clear, only the moving triangle
+    // sweeps across the stationary convex shape. Also exercise a pure translate.
+    auto rotate=[&](Vec q,double a){
+      return Vec{q[0],q[1]*std::cos(a)-q[2]*std::sin(a),q[1]*std::sin(a)+q[2]*std::cos(a)};
+    };
+    auto wallAt=[&](double a) {
+      return Triangle{rotate(wall.a,a),rotate(wall.b,a),rotate(wall.c,a)};
+    };
+    CHECK(!std::isfinite(Sweep(beam,{},wallAt(angle)).t));
+    CHECK(!std::isfinite(Sweep(beam,{},wallAt(-angle)).t));
+    Motion moving;
+    moving.angularSweep={-2.*angle,0.,0.};
+    const auto rotatingTarget=SweepMoving(beam,{},wallAt(angle),moving);
+    CHECK(std::abs(rotatingTarget.t-h.t)<1.e-5);
+    const Hull skid=box({}, {.5,.75,.3});
+    const Triangle wallPlus{{1.4,-3.,-3.},{1.4,3.,-3.},{1.4,0.,5.}};
+    const Triangle wallMinus{{-1.4,-3.,-3.},{-1.4,3.,-3.},{-1.4,0.,5.}};
+    CHECK(!std::isfinite(Sweep(skid,{},wallPlus).t));
+    CHECK(!std::isfinite(Sweep(skid,{},wallMinus).t));
+    moving={}; moving.displacement={-2.8,0.,0.};
+    const auto translatingTarget=SweepMoving(skid,{},wallPlus,moving);
+    CHECK(std::abs(translatingTarget.t-.9/2.8)<1.e-4);
+    std::cout<<"moving_target endpoints=clear rotating_toi="<<rotatingTarget.t
+      <<" translating_toi="<<translatingTarget.t<<'\n';
     FGFDMExec spin;
     setup(spin,argv[1],.1);
     const auto initial=spin.GetIC();
@@ -130,6 +154,23 @@ int main(int argc,char** argv) {
       CHECK(r.ticks>=230 && r.longest>=200 && r.maxDepth<.02 && r.v>0 && r.v<10);
       CHECK(std::abs(r.v-r1.v)<1.e-6 && std::abs(r.roll-r1.roll)<1.e-7);
       CHECK(std::abs(r.jz-r1.jz)<1.e-4);
+    }
+    {
+      FGFDMExec receiving;
+      setup(receiving,argv[1],1./480);
+      const Assembly assembly({skid});
+      const std::vector<Triangle> planes{{a,b,c},{a,c,d}};
+      const auto subtractDeck=QueueMeshContacts(receiving,{0,0,-.299},assembly,
+        {{&planes,{},{8.,0.,0.},{},0.,.45,true}});
+      CHECK(subtractDeck.movingConstraints==1 && subtractDeck.staticConstraints==0);
+      CHECK(subtractDeck.forceNED[0]<0.);
+      const auto addDeck=QueueMeshContacts(receiving,{0,0,-.299},assembly,
+        {{&planes,{},{12.,0.,0.},{},.004,.45,true}});
+      CHECK(addDeck.movingConstraints==1 && addDeck.forceNED[0]>0.);
+      run(receiving);
+      CHECK(receiving.GetAircraft()->in.ExternalForce.Magnitude()>1.);
+      std::cout<<"deck_relative_friction slower_Fnorth="<<subtractDeck.forceNED[0]
+        <<" faster_Fnorth="<<addDeck.forceNED[0]<<'\n';
     }
     for(bool deck:{false,true}) {
       FGFDMExec left,right;

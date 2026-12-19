@@ -1,0 +1,59 @@
+# Land and kinematic surfaces inside JSBSim
+
+This work extends the dependency-free v1.3.3 swept-contact prototype. It handles
+a simulated, force-responsive convex assembly contacting supplied, stationary or
+kinematic triangle surfaces. It does not transfer or replace FDM ownership.
+
+## Integration contract
+
+1. Build with `JSBSIM_SWEPT_CONTACT=ON`. The option is off by default.
+2. Construct an `Assembly` once from closed, consistently outward-wound,
+   convex pieces in metres/FRD, relative to the simulated CG. Construction
+   prepares unique face normals, true edges and bounding radii; triangulation
+   diagonals are not treated as convex-hull edges. Publish a replacement assembly
+   when geometry or its local CG offset changes materially. Callers own each
+   assembly and keep it alive on the simulation thread.
+3. On each FDM substep, supply the current CG and a bounded neighborhood of
+   triangles in the same local NED metres. Each `Surface` can be fixed, or
+   move with an arbitrary world-aligned translation and rotation about a
+   pivot. Provide the triangles and pivot as of a common snapshot and the
+   time elapsed since that snapshot. Motion is held constant over the small
+   substep. No render-time rays or individual airframe point probes are used.
+4. Call `QueueMeshContacts` before `FGFDMExec::Run`; it queues a single native
+   load in NED. Native force aggregation takes the current NED-to-body matrix
+   after propagation and passes the load to the unchanged acceleration model.
+   JSBSim advances attitude and translation. Inputs such as aero, external
+   actuators and the legacy mechanism for wheel/hook suspension are unaffected.
+5. Returned stats count force-producing static and moving constraints. The
+   earliest fraction is within that substep; infinity means no force-producing
+   contact, not a promise that no surfaces were touching without force.
+
+## Implementation
+
+The sweep uses the complete separating-axes set for convex polyhedron/triangle:
+both sets of face normals and edge-pair cross products. Its step size uses a
+bound on closing motion along the current separating axis, including both
+bodies' angular radii. A moving target is reevaluated at each tested fraction;
+both frame endpoints may be clear even when midstep contact exists. Conservative
+broadphase uses the swept body radius and target rotation/translation bounds.
+Nearby coplanar support areas are clipped and combined before solving their
+impulse, preventing a terrain tessellation diagonal from becoming a separate
+friction impulse. For kinematic surfaces, friction and contact approach speed
+use the relative contact-point velocity, including platform angular motion.
+
+No adaptive hard-impact time splitting or complementary constraint system is
+claimed. Rotating/translation conditions are approximations over one short
+physics step, as is the averaged force application. Caller-provided meshes
+must already be bounded nearby and free of duplicate faces; this module is
+not a scene BVH. Unconverged sweeps are reported rather than silently counted
+as a clean miss. Do not rely on this prototype for real flight or engineering.
+It does not implement hydrodynamic or force-responsive-body pair contact.
+
+## Provenance and tests
+
+JSBSim LGPL-2.1-or-later upstream v1.3.3 (`66f7fafc`). Native motion and contact
+additions are original fork code under the same source license. No dependency
+on Bullet, Jolt, Blender, private assets, or any game engine.
+The native fixture executable exercises both endpoints and rotating/translating
+sweep times, relative deck friction, aerodynamics continuity, 240-tick scrape
+across three triangulations, and legacy gear with the module enabled and idle.

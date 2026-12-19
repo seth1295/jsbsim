@@ -3,6 +3,7 @@
 #include "../JSBSim_API.h"
 #include <array>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace JSBSim {
@@ -23,10 +24,47 @@ struct Hit {
   Vec normal, point;
   double penetration, patchArea;
 };
-struct ContactStats { unsigned constraints = 0; Vec forceNED{}, momentNED{}; };
+struct ContactStats {
+  unsigned constraints=0, staticConstraints=0, movingConstraints=0;
+  double earliest=std::numeric_limits<double>::infinity();
+  Vec forceNED{}, momentNED{};
+};
+// Convex shape topology is checked and prepared once, independent of the FDM
+// instance or world. Offsets are the body's FRD coordinates in metres.
+class Assembly;
+struct Surface;
+JSBSIM_API ContactStats QueueMeshContacts(FGFDMExec&, Vec, const Assembly&, const std::vector<Surface>&);
+class JSBSIM_API Assembly {
+public:
+  explicit Assembly(std::vector<Hull>);
+  ~Assembly();
+  Assembly(Assembly&&) noexcept;
+  Assembly& operator=(Assembly&&) noexcept;
+  Assembly(const Assembly&)=delete;
+  Assembly& operator=(const Assembly&)=delete;
+private:
+  struct Impl;
+  std::unique_ptr<Impl> impl;
+  friend ContactStats QueueMeshContacts(FGFDMExec&,Vec,const Assembly&,
+    const std::vector<Surface>&);
+};
+// Ground mesh remains external to FDM. Vertices and pivot are in the same
+// local NED frame as CG, at the published snapshot time. Motion is rigid,
+// with constant world-axis velocities over the short prediction horizon.
+// Triangles must be nondegenerate. Their winding need not match one another.
+struct Surface {
+  const std::vector<Triangle>* triangles=nullptr;
+  Vec pivot{}, velocity{}, angularVelocity{};
+  double elapsed=0., friction=.45;
+  bool moving=false;
+};
+
 // Diagnostic narrowphase for one closed outward-wound convex hull and a triangle.
 // Returns +inf t when separated for the whole step; throws on unresolved sweep.
 JSBSIM_API Hit Sweep(const Hull&, const Motion&, const Triangle&);
+// The triangle is given at t=0 in NED, and rotates around targetMotion.origin
+// with the specified axis-angle/displacement (its basis must be identity).
+JSBSIM_API Hit SweepMoving(const Hull&, const Motion&, const Triangle&, const Motion&);
 // Call once before Run, using the current CG in the same local NED frame as
 // the triangles. The usual JSBSim Run updates all dynamics and ground reactions.
 JSBSIM_API ContactStats QueueTerrain(FGFDMExec&, Vec cgNED,
