@@ -45,6 +45,9 @@ INCLUDES
 #include <iomanip>
 
 #include "FGFDMExec.h"
+#ifdef JSBSIM_NATIVE_SUSPENSION
+#include "contact/FGSuspensionMount.h"
+#endif
 #include "models/atmosphere/FGStandardAtmosphere.h"
 #include "models/atmosphere/FGMSIS.h"
 #include "models/atmosphere/FGMars.h"
@@ -414,6 +417,24 @@ bool FGFDMExec::Run(void)
     ChildFDM->Run();
   }
 
+#ifdef JSBSIM_NATIVE_SUSPENSION
+  if(suspensionMount) suspensionMount->Advance(*this, !holding && !IntegrationSuspended());
+#endif
+#ifdef JSBSIM_SWEPT_CONTACT
+  if(sweptImpactQueued) {
+    if(!holding && !IntegrationSuspended() && !GetHoldDown()) {
+      const auto& local=Propagate->GetTl2i();
+      const FGColumnVector3 rates=Propagate->GetTb2i()*Propagate->GetPQRi();
+      Propagate->SetInertialVelocity(Propagate->GetInertialVelocity()+local*sweptVelocityDelta);
+      Propagate->SetInertialRates(rates+local*sweptAngularDelta);
+    }
+    sweptImpactQueued=false;
+  }
+#endif
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  const bool structuralActive = !holding && !IntegrationSuspended();
+  const double structuralDt = GetDeltaT();
+#endif
   IncrTime();
 
   // returns true if success, false if complete
@@ -424,6 +445,9 @@ bool FGFDMExec::Run(void)
     Models[i]->Run(holding);
   }
 
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+  structuralContact.Finish(structuralActive,structuralDt);
+#endif
   if (Terminate) success = false;
 
   return success;
@@ -574,6 +598,21 @@ void FGFDMExec::LoadInputs(unsigned int idx)
     Aircraft->in.GroundMoment  = GroundReactions->GetMoments();
     Aircraft->in.ExternalMoment = ExternalReactions->GetMoments();
     Aircraft->in.BuoyantMoment = BuoyantForces->GetMoments();
+#ifdef JSBSIM_NATIVE_SUSPENSION
+    if(suspensionMount) {
+      Aircraft->in.ExternalForce += suspensionMount->Force();
+      Aircraft->in.ExternalMoment += suspensionMount->Moment();
+    }
+#endif
+#ifdef JSBSIM_SWEPT_CONTACT
+    if (sweptQueued) {
+      if (!holding && !IntegrationSuspended()) {
+        Aircraft->in.ExternalForce += Propagate->GetTl2b() * sweptForceNED;
+        Aircraft->in.ExternalMoment += Propagate->GetTl2b() * sweptMomentNED;
+      }
+      sweptQueued=false;
+    }
+#endif
     break;
   case eAccelerations:
     Accelerations->in.J        = MassBalance->GetJ();

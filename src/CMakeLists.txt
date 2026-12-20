@@ -20,6 +20,17 @@ elseif(DEFINED ENV{GITHUB_RUN_NUMBER})
   set(VERSION_MESSAGE " [GitHub build $ENV{GITHUB_RUN_NUMBER}/commit $ENV{GITHUB_SHA}]")
 endif()
 
+# All object libraries and installed consumers read the same ABI settings
+# from JSBSim_API.h; a consumer does not have to copy the build flags.
+set(JSBSIM_CONFIG_SWEPT_CONTACT ${JSBSIM_SWEPT_CONTACT})
+set(JSBSIM_CONFIG_NATIVE_SUSPENSION ${JSBSIM_NATIVE_SUSPENSION})
+set(JSBSIM_CONFIG_STRUCTURAL_CONTACT ${JSBSIM_STRUCTURAL_CONTACT})
+if(WIN32 AND NOT BUILD_SHARED_LIBS)
+  set(JSBSIM_CONFIG_STATIC_LINK ON)
+endif()
+configure_file(JSBSimNativeConfig.h.in JSBSimNativeConfig.h @ONLY)
+include_directories(${CMAKE_CURRENT_BINARY_DIR})
+
 add_subdirectory(initialization)
 add_subdirectory(input_output)
 add_subdirectory(math)
@@ -29,7 +40,8 @@ add_subdirectory(GeographicLib)
 
 set(HEADERS FGFDMExec.h
             FGJSBBase.h
-            JSBSim_API.h)
+            JSBSim_API.h
+            ${CMAKE_CURRENT_BINARY_DIR}/JSBSimNativeConfig.h)
 set(SOURCES FGFDMExec.cpp
             FGJSBBase.cpp)
 
@@ -52,6 +64,22 @@ set(OBJECT_LIBS $<BUILD_INTERFACE:Atmosphere>
                 $<BUILD_INTERFACE:Xml>)
 
 add_library(libJSBSim ${SOURCES})
+if(JSBSIM_SWEPT_CONTACT)
+  if(JSBSIM_STRUCTURAL_CONTACT)
+    install(FILES contact/FGStructuralContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
+  endif()
+  target_sources(libJSBSim PRIVATE contact/FGSweptContact.cpp)
+  target_compile_features(libJSBSim PUBLIC cxx_std_17)
+  install(FILES contact/FGSweptContact.h DESTINATION include/JSBSim/contact COMPONENT devel)
+endif()
+
+if(JSBSIM_NATIVE_SUSPENSION)
+  target_sources(libJSBSim PRIVATE contact/FGSuspensionStep.cpp contact/FGSuspensionMount.cpp)
+  target_compile_features(libJSBSim PUBLIC cxx_std_17)
+  install(FILES contact/FGSuspensionStep.h contact/FGSuspensionMount.h contact/FGSweptContact.h
+    DESTINATION include/JSBSim/contact COMPONENT devel)
+endif()
+
 target_link_libraries(libJSBSim PRIVATE ${OBJECT_LIBS})
 
 if(SYSTEM_EXPAT AND NOT BUILD_SHARED_LIBS)
@@ -63,6 +91,7 @@ target_compile_definitions(libJSBSim PUBLIC
                            JSBSIM_VERSION="${PROJECT_VERSION}${VERSION_MESSAGE}")
 target_include_directories(libJSBSim PUBLIC
                            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+                           $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
                            $<INSTALL_INTERFACE:include/JSBSim>)
 
 if(WIN32)
@@ -182,6 +211,9 @@ if(NOT SKBUILD)
 
   if (PkgConfig_FOUND)
     if (NOT BUILD_SHARED_LIBS)
+      if(SYSTEM_EXPAT)
+        set(JSBSIM_PKG_CONFIG_REQUIRES_PRIVATE expat)
+      endif()
       get_target_property(libJSBSim_LINK_LIBRARIES libJSBSim LINK_LIBRARIES)
 
       foreach(_LIB ${libJSBSim_LINK_LIBRARIES})
