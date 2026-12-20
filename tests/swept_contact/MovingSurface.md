@@ -38,9 +38,18 @@ bound on closing motion along the current separating axis, including both
 bodies' angular radii. A moving target is reevaluated at each tested fraction;
 both frame endpoints may be clear even when midstep contact exists. Conservative
 broadphase uses the swept body radius and target rotation/translation bounds.
-Nearby coplanar support areas are clipped and combined before solving their
-impulse, preventing a terrain tessellation diagonal from becoming a separate
-friction impulse. For kinematic surfaces, friction and contact approach speed
+For shallow initial contact, the clipped support polygons of each convex hull
+form one constraint per edge-connected, coplanar patch with matching friction.
+Stationary triangles may be split across any number of `Surface` records:
+grouping uses overlapping edge spans inside the loaded footprint (including
+T-junctions), not record identity or the contact centroids' proximity. A gap,
+a corner-only touch, or a shared terrain edge outside the loaded footprint
+does not connect two patches. Geometry must meet within a small numerical
+tolerance; a step, crease, or friction boundary is not a tile seam. Each moving
+`Surface` is its own motion owner and cannot merge across records, even where
+snapshots or velocities happen to match. To tessellate one moving platform,
+supply its faces in one record. The time-of-impact path retains its separate
+hard-contact rules. For kinematic surfaces, friction and contact approach speed
 use the relative contact-point velocity, including platform angular motion.
 
 No adaptive hard-impact time splitting or complementary constraint system is
@@ -61,3 +70,6 @@ on Bullet, Jolt, Blender, private assets, or any game engine.
 The native fixture executable exercises both endpoints and rotating/translating
 sweep times, relative deck friction, aerodynamics continuity, 240-tick scrape
 across three triangulations, and legacy gear with the module enabled and idle.
+It also checks centered and off-center tile seams with equal native load and
+torque, reversed submission order, split diagonals and T-junctions, and verifies
+that separate footprints, materials and motion owners stay separate.

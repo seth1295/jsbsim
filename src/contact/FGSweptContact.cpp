@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numeric>
+#include <tuple>
 #include <stdexcept>
 
 namespace JSBSim::SweptContact {
@@ -167,7 +169,13 @@ Vec onTriangle(Vec q,const Target& k) {
   return best;
 }
 
-Hit witness(const CompiledHull& h, const Target& k,const std::vector<Vec>& v,Gap g,double t,double band=skin) {
+// Compare only portions of triangle edges actually covered by the support
+// polygons. A corner touch, gap, or remote terrain edge is not a seam.
+constexpr double seamTolerance=1.e-8;
+struct SupportEdge { Vec a,b; std::size_t patch; };
+
+Hit witness(const CompiledHull& h, const Target& k,const std::vector<Vec>& v,Gap g,double t,double band=skin,
+            std::vector<SupportEdge>* edges=nullptr,std::size_t patch=0) {
   double area=0;
   Vec weighted{};
   if(std::abs(dot(k.n,g.n))>.999) {
@@ -179,11 +187,27 @@ Hit witness(const CompiledHull& h, const Target& k,const std::vector<Vec>& v,Gap
       if(dot(norm,g.n)>-.95)continue;
       poly=clip(poly,g.n,k.p[0],band+eps);
       for(int i=0;i<3;++i)poly=clip(poly,cross(k.edges[i],k.n),k.p[i],0);
+      const double previousArea=area;
       for(std::size_t i=1;i+1<poly.size();++i) {
         const double a=std::abs(dot(cross(sub(poly[i],poly[0]),sub(poly[i+1],poly[0])),k.n))*.5;
         Vec p=mul(add(add(poly[0],poly[i]),poly[i+1]),1./3.);
         p=sub(p,mul(k.n,dot(k.n,sub(p,k.p[0]))));
         weighted=add(weighted,mul(p,a));area+=a;
+      }
+      if(edges && area>previousArea+eps) {
+        for(int i=0;i<3;++i) {
+          const Vec edgeNormal=cross(k.edges[i],k.n);
+          double lo=inf,hi=-inf;
+          for(Vec p:poly) {
+            const Vec r=sub(p,k.p[i]);
+            if(std::abs(dot(r,edgeNormal))>seamTolerance)continue;
+            const double along=dot(r,k.edges[i]);
+            lo=std::min(lo,along);hi=std::max(hi,along);
+          }
+          if(hi-lo>seamTolerance)
+            edges->push_back({add(k.p[i],mul(k.edges[i],lo)),
+                              add(k.p[i],mul(k.edges[i],hi)),patch});
+        }
       }
     }
   }
@@ -204,7 +228,8 @@ Hit witness(const CompiledHull& h, const Target& k,const std::vector<Vec>& v,Gap
 // the seam is not a physical wall. A slightly wider proximity band gives
 // compliant contact a small hysteresis around zero penetration.
 constexpr double supportBand=.003;
-Hit support(const CompiledHull& h,const Motion& m,const Target& k) {
+Hit support(const CompiledHull& h,const Motion& m,const Target& k,
+            std::vector<SupportEdge>& edges,std::size_t patch) {
   const Hit none{inf,{},{},0,0};
   const Pose q(m,0.);
   std::vector<Vec> vertices;
@@ -218,8 +243,11 @@ Hit support(const CompiledHull& h,const Motion& m,const Target& k) {
   double gap=inf;
   for(Vec v:vertices)gap=std::min(gap,dot(n,sub(v,k.p[0])));
   if(gap>supportBand||gap<-.02)return none;
-  auto contact=witness(h,k,vertices,{gap,n},0.,supportBand);
-  return contact.patchArea>eps?contact:none;
+  const auto begin=edges.size();
+  auto contact=witness(h,k,vertices,{gap,n},0.,supportBand,&edges,patch);
+  if(contact.patchArea>eps)return contact;
+  edges.resize(begin);
+  return none;
 }
 
 Vec transform(const Pose& pose,Vec p) {
@@ -293,6 +321,84 @@ Hit sweep(const CompiledHull& h,const Motion& m,const Target& k,const Motion* tm
 }
 
 struct Constraint { Hit h; double plane; const Surface* surface; };
+
+void combine(Hit& a,const Hit& b) {
+  const double area=a.patchArea+b.patchArea;
+  if(area>eps)a.point=mul(add(mul(a.point,a.patchArea),mul(b.point,b.patchArea)),1./area);
+  else if(b.point<a.point)a.point=b.point;
+  a.patchArea=area;
+  a.penetration=std::max(a.penetration,b.penetration);
+}
+
+bool sharedSupport(const Constraint& a,const Constraint& b) {
+  // No coalescing across friction changes or separate kinematic owners.
+  if(a.surface!=b.surface && (a.surface->moving||b.surface->moving))return false;
+  return a.surface->friction==b.surface->friction
+    && mag(sub(a.h.normal,b.h.normal))<=seamTolerance
+    && std::abs(dot(a.h.normal,sub(a.h.point,b.h.point)))<=seamTolerance;
+}
+
+bool overlap(const SupportEdge& a,const SupportEdge& b) {
+  const Vec d=sub(a.b,a.a);
+  const double length=mag(d);
+  const Vec axis=mul(d,1./length);
+  const Vec b0=sub(b.a,a.a), b1=sub(b.b,a.a);
+  if(mag(cross(axis,b0))>seamTolerance||mag(cross(axis,b1))>seamTolerance)return false;
+  const double s=dot(axis,b0),t=dot(axis,b1);
+  return std::min(length,std::max(s,t))-std::max(0.,std::min(s,t))>seamTolerance;
+}
+
+void appendSupports(const std::vector<Constraint>& patches,std::vector<SupportEdge>& edges,
+                    std::vector<Constraint>& out) {
+  if(patches.empty())return;
+  if(patches.size()==1) {out.push_back(patches.front());return;}
+  std::vector<std::size_t> parents(patches.size()),order(patches.size());
+  std::iota(parents.begin(),parents.end(),0);
+  std::iota(order.begin(),order.end(),0);
+  auto root=[&](std::size_t i) {
+    while(parents[i]!=i) {parents[i]=parents[parents[i]];i=parents[i];}
+    return i;
+  };
+  // Sweep the clipped-edge AABBs along their widest axis before exact tests.
+  // Uncontacted triangles never enter this neighborhood search.
+  if(!edges.empty()) {
+    Vec lo{inf,inf,inf},hi{-inf,-inf,-inf};
+    for(const auto& e:edges)for(unsigned i=0;i<3;++i) {
+      lo[i]=std::min({lo[i],e.a[i],e.b[i]});hi[i]=std::max({hi[i],e.a[i],e.b[i]});
+    }
+    const auto extent=sub(hi,lo);
+    const auto axis=std::max_element(extent.begin(),extent.end())-extent.begin();
+    auto low=[&](const SupportEdge& e){return std::min(e.a[axis],e.b[axis]);};
+    std::sort(edges.begin(),edges.end(),[&](const SupportEdge& a,const SupportEdge& b){return low(a)<low(b);});
+    for(std::size_t i=0;i<edges.size();++i) {
+      const auto& a=edges[i];
+      const double end=std::max(a.a[axis],a.b[axis])+seamTolerance;
+      for(std::size_t j=i+1;j<edges.size() && low(edges[j])<=end;++j) {
+        const auto& b=edges[j];
+        auto l=root(a.patch),r=root(b.patch);
+        if(l==r)continue;
+        bool separated=false;
+        for(unsigned k=0;k<3;++k)if(k!=axis &&
+          (std::max(a.a[k],a.b[k])+seamTolerance<std::min(b.a[k],b.b[k]) ||
+           std::max(b.a[k],b.b[k])+seamTolerance<std::min(a.a[k],a.b[k]))) {separated=true;break;}
+        if(!separated && sharedSupport(patches[a.patch],patches[b.patch]) && overlap(a,b))
+          parents[std::max(l,r)]=std::min(l,r);
+      }
+    }
+  }
+  // Sum in geometry order, independent of Surface/triangle submission order.
+  std::sort(order.begin(),order.end(),[&](std::size_t a,std::size_t b){
+    auto key=[](const Hit& h){return std::tie(h.normal,h.point,h.patchArea,h.penetration);};
+    return key(patches[a].h)<key(patches[b].h);
+  });
+  std::vector<std::size_t> groups(patches.size(),std::numeric_limits<std::size_t>::max());
+  for(auto i:order) {
+    auto& group=groups[root(i)];
+    if(group==std::numeric_limits<std::size_t>::max()) {
+      group=out.size();out.push_back(patches[i]);
+    } else combine(out[group].h,patches[i].h);
+  }
+}
 struct TargetInWorld {
   Target geometry;
   const Surface* source;
@@ -372,12 +478,17 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
   std::vector<Constraint> all;
   if(!assembly.impl)throw std::invalid_argument("moved-from contact assembly");
   for(const auto& hull:assembly.impl->compiled) {
-    std::vector<Constraint> constraints;
+    std::vector<Constraint> constraints,patches;
+    std::vector<SupportEdge> edges;
     for(const auto& t:targets) {
       const Motion* targetMotion=t.source->moving?&t.motion:nullptr;
       if(!candidate(hull,motion,t.geometry,targetMotion))continue;
-      Hit h=support(hull,motion,t.geometry);
-      if(!std::isfinite(h.t))h=sweep(hull,motion,t.geometry,targetMotion);
+      Hit h=support(hull,motion,t.geometry,edges,patches.size());
+      if(std::isfinite(h.t)) {
+        patches.push_back({h,dot(h.normal,h.point),t.source});
+        continue;
+      }
+      h=sweep(hull,motion,t.geometry,targetMotion);
       if(!std::isfinite(h.t))continue;
       const double plane=dot(h.normal,h.point);
       auto match=std::find_if(constraints.begin(),constraints.end(),[&](const Constraint& q){
@@ -385,14 +496,9 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
           &&std::abs(plane-q.plane)<skin&&std::abs(q.h.t-h.t)<1.e-5;
       });
       if(match==constraints.end())constraints.push_back({h,plane,t.source});
-      else {
-        auto& q=match->h;
-        const double a=q.patchArea+h.patchArea;
-        if(a>eps)q.point=mul(add(mul(q.point,q.patchArea),mul(h.point,h.patchArea)),1./a);
-        else if(h.point<q.point)q.point=h.point;
-        q.patchArea=a;q.penetration=std::max(q.penetration,h.penetration);
-      }
+      else combine(match->h,h);
     }
+    appendSupports(patches,edges,constraints);
     all.insert(all.end(),constraints.begin(),constraints.end());
   }
   std::sort(all.begin(),all.end(),[](const Constraint& a,const Constraint& b){

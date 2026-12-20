@@ -177,11 +177,110 @@ void movingExclusion(const char* path) {
   CHECK(rotated.wetPieces==0 && previous.wetPieces==1);
   std::cout<<"water exclusion follows translated and midpoint-rotated triangle footprint\n";
 }
+std::vector<Triangle> pad(double n0,double n1,double e0,double e1,double d=0.) {
+  const Vec a{n0,e0,d},b{n1,e0,d},c{n1,e1,d},e{n0,e1,d};
+  return {{a,b,c},{a,c,e}};
+}
+std::vector<Triangle> joined(std::vector<Triangle> left,const std::vector<Triangle>& right) {
+  left.insert(left.end(),right.begin(),right.end());return left;
+}
+void terrainTileSeams(const char* path) {
+  auto level=[&](FGFDMExec& model) {
+    setup(model,path,1./480);
+    const auto ic=model.GetIC();
+    ic->SetVNorthFpsIC(0.);ic->SetVDownFpsIC(0.);
+    ic->SetPhiDegIC(0.);ic->SetThetaDegIC(0.);ic->SetPsiDegIC(0.);
+    CHECK(model.RunIC());
+  };
+  const Assembly body({box({},{.5,.75,.3})});
+  const auto left=pad(-2.,2.,-2.,0.),right=pad(-2.,2.,0.,2.);
+  const auto packed=joined(left,right);
+  auto reverseTriangles=packed;std::reverse(reverseTriangles.begin(),reverseTriangles.end());
+  const auto reversedLeft=std::vector<Triangle>(left.rbegin(),left.rend());
+  const auto reversedRight=std::vector<Triangle>(right.rbegin(),right.rend());
+  FGFDMExec e;level(e);
+  auto sample=[&](Vec cg,const std::vector<Surface>& surfaces){return QueueMeshContacts(e,cg,body,surfaces);};
+  auto near=[&](const ContactStats& a,const ContactStats& b) {
+    CHECK(a.constraints==1 && b.constraints==1 && a.staticConstraints==1 && b.staticConstraints==1);
+    for(unsigned i=0;i<3;++i) {
+      CHECK(std::abs(a.forceNED[i]-b.forceNED[i])<1.e-7);
+      CHECK(std::abs(a.momentNED[i]-b.momentNED[i])<1.e-7);
+    }
+  };
+  for(double offset:{0.,-.2,.2}) {
+    const Vec cg{0.,offset,-.295}; // 5 mm of supported contact
+    const auto one=sample(cg,{{&packed}});
+    if(one.constraints!=1 || one.forceNED[2]>=-1000.)
+      std::cerr<<"packed E="<<offset<<" n="<<one.constraints<<" Fdown_N="<<one.forceNED[2]<<'\n';
+    CHECK(one.constraints==1 && one.forceNED[2]<-1000.);
+    for(const auto& order:std::vector<std::vector<Surface>>{
+         {{&left},{&right}},{{&reversedRight},{&reversedLeft}},{{&reverseTriangles}}}) {
+      const auto tiles=sample(cg,order);
+      if(tiles.constraints!=1)
+        std::cerr<<"seam mismatch at E="<<offset<<" packed="<<one.constraints<<","<<one.forceNED[2]<<","<<one.momentNED[0]
+                 <<" tiled="<<tiles.constraints<<","<<tiles.forceNED[2]<<","<<tiles.momentNED[0]<<'\n';
+      CHECK(tiles.constraints==1 && tiles.staticConstraints==1);
+      CHECK(tiles.forceNED==one.forceNED && tiles.momentNED==one.momentNED);
+    }
+    std::cout<<"tile offset_m="<<offset<<" support count="<<one.constraints
+             <<" Fdown_N="<<one.forceNED[2]<<" roll_Nm="<<one.momentNED[0]<<'\n';
+  }
+  const Vec cg{0.,0.,-.295};
+  const auto base=sample(cg,{{&packed}});
+  const auto diagonal=pad(-2.,2.,-2.,2.);
+  const std::vector<Triangle> diagA{diagonal[0]},diagB{diagonal[1]};
+  near(base,sample(cg,{{&diagA},{&diagB}}));
+  // The right side splits a long left tile edge at N=0: a T-junction.
+  const auto upper=pad(-2.,0.,0.,2.),lower=pad(0.,2.,0.,2.);
+  near(base,sample(cg,{{&lower},{&left},{&upper}}));
+
+  // Check the same staged body wrench, not only return-value diagnostics.
+  FGFDMExec control;level(control);
+  QueueMeshContacts(control,cg,body,{{&packed}});
+  sample(cg,{{&right},{&left}});
+  run(control);run(e);
+  CHECK(e.GetAircraft()->in.ExternalForce==control.GetAircraft()->in.ExternalForce);
+  CHECK(e.GetAircraft()->in.ExternalMoment==control.GetAircraft()->in.ExternalMoment);
+
+  const auto nearSide=pad(-2.,2.,-2.,-.02),farSide=pad(-2.,2.,.02,2.);
+  const auto gap=joined(nearSide,farSide);
+  // Single faces isolate the physical step from any internal diagonals.
+  const std::vector<Triangle> lowerStep{{{-3.,0.,0.},{3.,0.,0.},{0.,-3.,0.}}};
+  const std::vector<Triangle> upperStep{{{-3.,0.,-.002},{0.,3.,-.002},{3.,0.,-.002}}};
+  const auto pointLeft=pad(-2.,0.,-2.,0.),pointRight=pad(0.,2.,0.,2.);
+  const auto point=joined(pointLeft,pointRight);
+  const auto sharesRemoteEdge=std::vector<Triangle>{{{0.,0.,0.},{1.,0.,0.},{7.,-1.5,0.}},
+                                                   {{1.,0.,0.},{0.,0.,0.},{7.,1.5,0.}}};
+  Surface normal{&left},slippery{&right};slippery.friction=.1;
+  Surface movingA{&left},movingB{&right};
+  movingA.moving=movingB.moving=true; // same velocity, but independent motion owners
+  auto separate=[&](const char* name,Vec at,const std::vector<Surface>& surfaces,bool moving=false) {
+    FGFDMExec fresh;level(fresh);
+    const auto loads=QueueMeshContacts(fresh,at,body,surfaces);
+    if(loads.constraints!=2)std::cerr<<name<<" constraints="<<loads.constraints<<'\n';
+    CHECK(loads.constraints==2);
+    CHECK(loads.movingConstraints==(moving?2:0) && loads.staticConstraints==(moving?0:2));
+  };
+  separate("gap in one record",cg,{{&gap}});
+  separate("gap in two records",cg,{{&nearSide},{&farSide}});
+  separate("step",cg,{{&lowerStep},{&upperStep}});
+  separate("point-only join",cg,{{&point}});
+  separate("shared edge outside contact", {3.,0.,-.295},{{&sharesRemoteEdge}});
+  separate("material boundary",cg,{normal,slippery});
+  separate("independent moving contact",cg,{movingA,movingB},true);
+  Surface movingTogether{&packed};movingTogether.moving=true;
+  const auto moving=sample(cg,{movingTogether});
+  CHECK(moving.constraints==1 && moving.movingConstraints==1);
+
+  std::cout<<"terrain seams: exact staged/load order parity, diagonal and T-junction, "
+              "gap/step/point/remote-edge/material/motion distinctions passed\n";
+}
 int main(int argc,char** argv) {
   try {
     CHECK(argc==2);
     waves(argv[1]);
     movingExclusion(argv[1]);
+    terrainTileSeams(argv[1]);
     std::cout<<std::setprecision(12);
     constexpr double angle=.5235987755982988;
     const Hull beam=box({0,1,0},{.15,1,.04});
