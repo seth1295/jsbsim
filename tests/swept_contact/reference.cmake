@@ -1,0 +1,5 @@
+function(k1fixture)
+  add_executable(k1_baseline "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/k1check.cpp")
+  target_link_libraries(k1_baseline PRIVATE libJSBSim)
+endfunction()
+cmake_language(DEFER CALL k1fixture)
