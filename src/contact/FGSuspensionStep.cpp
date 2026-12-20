@@ -87,6 +87,10 @@ Vec BentWheel(const LegParams& L, const LegState& S) {
 
 }
 Load StepLeg(const LegParams& L, LegState& S, const StepInput& in) {
+    if (in.surfaceKind == Disabled) {
+        S.strutN = S.tyreN = S.defl = S.side = 0.; S.wow = 0;
+        return {{}, {}, false, 0.};
+    }
     if (!(in.dt > 0) || in.inner < 1) throw std::invalid_argument("invalid suspension step");
     const auto& T=in.bodyToNed;
     const auto w=in.bodyRates, vcg=in.cgVelocityNed;
@@ -100,9 +104,11 @@ Load StepLeg(const LegParams& L, LegState& S, const StepInput& in) {
         S.strutN = S.tyreN = S.defl = 0; S.wow = 0;
         return {{}, wb, false, 0.};
     }
+    const bool supportPlane = in.surfaceKind == MovingSupport || in.surfaceKind == PlaneFallback ||
+                              in.surfaceKind == FixedSupport;
     for (int j = 0; j < in.inner; ++j) {
         double tau = j * h, dist = dist0 + vrel * tau - nA * S.s;
-        double d = in.surfaceKind ? R - dist : -1, ddot = -(vrel - nA * S.sdot);
+        double d = supportPlane ? R - dist : -1, ddot = -(vrel - nA * S.sdot);
         double N = TyreForce(L, S, d, ddot);
         double F = StrutForce(L, S, S.s, S.sdot);
         double meter = L.meterStart + (L.meterEnd - L.meterStart) * std::clamp(S.s / L.stroke, 0.0, 1.0);

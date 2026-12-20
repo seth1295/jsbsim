@@ -151,10 +151,37 @@ void waves(const char* path) {
   std::cout<<"travelling field: opposite sides wet, current reversal, midpoint time, "
               "flat parity, invalid normal and wet/dry replacement passed\n";
 }
+void movingExclusion(const char* path) {
+  FGFDMExec e;
+  setup(e,path,1./480);
+  const Assembly body({box({},{.2,.2,.3})});
+  const WaterPlane sea{};
+  const std::vector<Triangle> patch{{{-2.,-2.,-1.},{2.,-2.,-1.},{2.,2.,-1.}},
+                                    {{-2.,-2.,-1.},{2.,2.,-1.},{-2.,2.,-1.}}};
+  Surface surface{}; surface.triangles=&patch; surface.excludesWater=true;
+  CHECK(QueueMeshContacts(e,{0,0,-.1},body,{surface},&sea).wetPieces==0);
+  surface.moving=true; surface.velocity={10.,0.,0.}; surface.elapsed=6.;
+  CHECK(QueueMeshContacts(e,{0,0,-.1},body,{surface},&sea).wetPieces==1);
+  const auto moved=QueueMeshContacts(e,{60.,0,-.1},body,{surface},&sea);
+  CHECK(moved.wetPieces==0 && moved.waterForceNED==Vec{});
+
+  // With no snapshot age, the triangle still moves within this substep.
+  // A quarter-turn about a remote pivot at the sampling midpoint places the
+  // footprint at (10,-10), not where it started at (0,0).
+  FGFDMExec spin;
+  setup(spin,path,.1);
+  surface.pivot={10.,0.,0.}; surface.velocity={}; surface.elapsed=0.;
+  surface.angularVelocity={0.,0.,3.141592653589793/.1};
+  const auto rotated=QueueMeshContacts(spin,{9.5,-10.,-.1},body,{surface},&sea);
+  const auto previous=QueueMeshContacts(spin,{-.5,0.,-.1},body,{surface},&sea);
+  CHECK(rotated.wetPieces==0 && previous.wetPieces==1);
+  std::cout<<"water exclusion follows translated and midpoint-rotated triangle footprint\n";
+}
 int main(int argc,char** argv) {
   try {
     CHECK(argc==2);
     waves(argv[1]);
+    movingExclusion(argv[1]);
     std::cout<<std::setprecision(12);
     constexpr double angle=.5235987755982988;
     const Hull beam=box({0,1,0},{.15,1,.04});

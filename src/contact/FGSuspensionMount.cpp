@@ -61,7 +61,7 @@ WheelPlane sample(const std::vector<SweptContact::Surface>& surfaces,Vec start,V
       if(u<-1.e-8||v0<-1.e-8||u+v0>1.+1.e-8)continue;
       const Vec pvt=add(v(s.pivot),mul(v(s.velocity),s.elapsed));
       const Vec velocity=s.moving?add(v(s.velocity),cross(v(s.angularVelocity),sub(p,pvt))):Vec{};
-      best={f,p,n,velocity,s.moving?1:3};
+      best={f,p,n,velocity,s.moving?MovingSupport:FixedSupport};
     }
   }
   return best;
@@ -99,7 +99,7 @@ void Mount::Advance(FGFDMExec& e,bool enabled) {
     input.cgVelocityNed=speed;
     input.dt=dt;
     input.simTime=t;
-    if(next_.sampleMeshes&&input.surfaceKind!=0) {
+    if(next_.sampleMeshes&&input.surfaceKind!=Disabled) {
       const Vec cg=v(next_.cgNed),down=attitude.mul({0.,0.,1.});
       const Vec wheel=add(cg,attitude.mul(add(leg.wheel,input.attachmentOffsetBody)));
       const double reach=leg.radius+1.;
@@ -111,10 +111,10 @@ void Mount::Advance(FGFDMExec& e,bool enabled) {
         input.surfaceKind=plane.kind;
         input.displacementNed={};
         input.elapsed=0.;
-      } else if(input.surfaceKind!=2) input.surfaceKind=0;
+      } else if(input.surfaceKind!=PlaneFallback) input.surfaceKind=Airborne;
     }
     const auto load=StepLeg(leg,states_[i],input);
-    kinds_[i]=load.supported?input.surfaceKind:0;
+    kinds_[i]=load.supported?input.surfaceKind:Disabled;
     damping_[i]=load.dampingN;
     const auto f=fg(mul(attitude.tmul(load.forceNed),scale/lbf));
     force_+=f;

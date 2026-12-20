@@ -65,6 +65,10 @@ struct WaterPlane {
   // the legacy uniform plane/current. No provider survives QueueMeshContacts.
   const WaterField* field=nullptr;
 };
+// Submit the complete solid/water scene, replacing any earlier submission
+// for this substep. A null water pointer means no water and no wet observations.
+// A call at a held/suspended clock clears the pending submission and returns
+// empty stats; re-submit the current scene on an active step after resuming.
 JSBSIM_API ContactStats QueueMeshContacts(FGFDMExec&, Vec, const Assembly&, const std::vector<Surface>&, const WaterPlane* = nullptr);
 class JSBSIM_API Assembly {
 public:

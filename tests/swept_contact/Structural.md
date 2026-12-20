@@ -1,8 +1,9 @@
 # K.1 native water observation fixture
 
 The opt-in JSBSIM_STRUCTURAL_CONTACT option requires JSBSIM_SWEPT_CONTACT.
-Compile consumers with the same feature flags as the library, including headers
-that define aggregate layouts. Rebuild all consumers after toggling flags.
+Use headers from the same configured build or installation as the library.
+They supply the matching feature macros for aggregate and executive layouts.
+Rebuild consumers after toggling options.
 The mock lives exclusively in the fixture.
 
 ## Contract
@@ -10,7 +11,7 @@ The mock lives exclusively in the fixture.
 - Bind one shared Structural::Provider per FDM with GetStructuralContact().Bind().
   Bind or reset between steps only. Commit runs after all model passes once
   per active Run, including steps with no observations. Its sequence is local
-  to this FDM. Hold or suspended integration discards staged data. Only the
+  to this FDM. A held/suspended Run or mesh submission discards staged data. Only the
   next step may consume the newly published IsOpen state. Clear persistent
   state on scenario reset by binding a fresh provider.
 - Hull::componentId is an opaque nonzero ID assigned before Assembly preparation.
@@ -20,11 +21,11 @@ The mock lives exclusively in the fixture.
   CG-relative geometry when that offset changes. The hook rotates the wet
   centroid and relative velocity back from local NED with the midpoint basis
   and adds the offset only to position. Velocity is relative to the current.
-- The last successful water query wins, including a dry sample. A solid-only
-  query does not replace water observations. Repeated queries never sum damage.
-  A successful mesh query replaces the previous queued hull load and impact,
-  including zero. Submit one combined solid/water query per active substep;
-  do not use separate queries to accumulate scenes.
+- The last successful mesh submission replaces all prior staged observations,
+  hull load and impact for the substep. Dry and null-water (solid-only)
+  submissions replace observations with an empty batch. Repeated queries
+  never sum results. Submit one combined solid/water scene per active
+  substep; do not use separate queries to accumulate scenes.
 - One area-weighted observation per wet piece. For repeated IDs retain the
   largest area with deterministic ties. Sort by ID. More than 64 distinct
   wet IDs invalidates the entire batch (overflow=true, count=0). Preserve

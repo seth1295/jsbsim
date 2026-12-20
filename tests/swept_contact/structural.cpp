@@ -196,6 +196,36 @@ Structural::Batch first(const char* path,bool reverse,XYZ offset){
   CHECK(mock->last.count==4);
   return mock->last;
 }
+void replacement(const char* path) {
+  enum Mode { Suspended, Held, NoWater };
+  for(auto mode:{Suspended,Held,NoWater}) {
+    FGFDMExec e,control;
+    setup(e,path,1./480); setup(control,path,1./480);
+    auto mock=std::make_shared<Mock>(); mock->enabled=true;
+    e.GetStructuralContact().Bind(mock);
+    auto pieces=four();
+    WaterPlane sea{};
+    const std::vector<Triangle> wall{{{1.31,-5.,-5.},{1.31,5.,-5.},{1.31,0.,5.}}};
+    Surface solid{}; solid.triangles=&wall;
+    const auto wet=QueueMeshContacts(e,{0,0,-.2},pieces,{solid},&sea);
+    CHECK(wet.wetPieces==4 && wet.constraints>0);
+    if(mode==Suspended)e.SuspendIntegration();
+    if(mode==Held)e.Hold();
+    // No intervening inactive Run: the replacement itself must invalidate
+    // the pending wet load, observation batch and queued hard impact.
+    const auto dry=QueueMeshContacts(e,{0,0,-4.},pieces,{},mode==NoWater?nullptr:&sea);
+    CHECK(dry.wetPieces==0 && dry.constraints==0);
+    if(mode==Suspended)e.ResumeIntegration();
+    if(mode==Held)e.Resume();
+    run(e); run(control);
+    CHECK(e.GetAircraft()->in.ExternalForce.Magnitude()==0.);
+    CHECK(e.GetAircraft()->in.ExternalMoment.Magnitude()==0.);
+    CHECK(mock->calls==1 && mock->last.count==0 && !mock->opened);
+    CHECK(e.GetPropagate()->GetVel()==control.GetPropagate()->GetVel());
+    CHECK(e.GetPropagate()->GetPQR()==control.GetPropagate()->GetPQR());
+  }
+  std::cout<<"PASS held, suspended and null-water replacement discard pending load, impulse and observations\n";
+}
 void boundaries(const char* path){
   auto a=first(path,false,{}),b=first(path,true,{}),c=first(path,false,{.4,-.7,0});
   for(unsigned i=0;i<4;i++){
@@ -235,6 +265,40 @@ void boundaries(const char* path){
   std::cout<<"PASS shifted CG, reordered pieces, hold, suspended integration, duplicate queues, continuous contact and re-entry\n";
 }
 #endif
+void disabledGear(const char* path) {
+  FGFDMExec e;
+  setup(e,path,1./480);
+  auto mount=std::make_shared<Mount>(std::vector<LegParams>{definition()});
+  e.SetSuspensionMount(mount);
+  std::vector<Triangle> floor{{{-10,-10,1.28},{10,-10,1.28},{0,10,1.28}}};
+  Surface surface{}; surface.triangles=&floor;
+  // A disabled leg ignores a real floor. A deployed wheel with a missed
+  // mesh probe has the same reaction as an explicitly airborne leg.
+  for(auto kind:{Disabled,Airborne,FixedSupport}) {
+    Snapshot snap{};
+    snap.designWeightLb=2400.;
+    snap.legs.resize(1);
+    snap.legs.front().surfaceKind=kind;
+    snap.sampleMeshes=kind!=Airborne;
+    if(kind==Disabled)snap.surfaces={surface};
+    if(kind==FixedSupport)mount->Repair();
+    mount->Stage(std::move(snap));
+    run(e);
+    CHECK(mount->ContactKinds().front()==0 && mount->States().front().tyreN==0.);
+    if(kind==Disabled) {
+      CHECK(mount->Force().Magnitude()==0. && mount->Moment().Magnitude()==0.);
+      CHECK(e.GetAircraft()->in.ExternalForce.Magnitude()==0.);
+      CHECK(e.GetAircraft()->in.ExternalMoment.Magnitude()==0.);
+      CHECK(mount->States().front().s==0.);
+    } else {
+      CHECK(mount->Force().Magnitude()>1.);
+      CHECK(mount->States().front().s!=0.);
+      CHECK((e.GetAircraft()->in.ExternalForce-mount->Force()).Magnitude()==0.);
+      CHECK((e.GetAircraft()->in.ExternalMoment-mount->Moment()).Magnitude()==0.);
+    }
+  }
+  std::cout<<"PASS disabled wheel on valid floor, explicit airborne leg, active leg without mesh support\n";
+}
 void sharedFloor(const char* path) {
   // Stock gear is clear of the physical ground; the synthetic raised floor
   // is visible to the native mount and body only. Body hull omits wheels.
@@ -266,6 +330,7 @@ void sharedFloor(const char* path) {
 int main(int argc,char** argv)try{
   CHECK(argc>=2);
   sharedFloor(argv[1]);
+  disabledGear(argv[1]);
   auto baseline=sample(argv[1],0);
   if(argc>2){std::ofstream file(argv[2]);file<<baseline;file.close();CHECK(file.good());}
   if(argc>3){
@@ -281,6 +346,7 @@ int main(int argc,char** argv)try{
   CHECK(sample(argv[1],2)==baseline);
   CHECK(sample(argv[1],3)==baseline);
   boundaries(argv[1]);
+  replacement(argv[1]);
 #endif
   std::cout<<"PASS\n";
 }catch(const std::exception& err){std::cerr<<"FAIL "<<err.what()<<'\n';return 1;}

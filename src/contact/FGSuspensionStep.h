@@ -23,11 +23,13 @@ struct LegState {
     double leak = 1, bend = 0, toe = 0;
 };
 
+// An airborne leg still integrates its strut but has no tyre support.
+enum SurfaceKind { Disabled=0, MovingSupport=1, PlaneFallback=2, FixedSupport=3, Airborne=4 };
 struct StepInput {
     Mat bodyToNed;
     Vec bodyRates, cgVelocityNed, displacementNed, attachmentOffsetBody;
     Vec planePointNed, planeNormalNed{0,0,-1}, planeVelocityNed;
-    int surfaceKind=0;
+    int surfaceKind=Disabled;
     double elapsed=0, dt=0, simTime=0, steerDeg=0, brakeL=0, brakeR=0;
     int inner=16;
 };

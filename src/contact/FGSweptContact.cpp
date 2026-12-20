@@ -331,7 +331,12 @@ Assembly& Assembly::operator=(Assembly&&) noexcept=default;
 ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
     const std::vector<Surface>& surfaces,const WaterPlane* water) {
   const double dt=e.GetDeltaT();
-  if(dt<=0)return {};
+  if(e.Holding()||e.IntegrationSuspended()||dt<=0.) {
+    // A submission on a paused clock cannot represent the next physical
+    // substep. Discard any older queued submission even if no Run intervenes.
+    e.ClearSweptContactStage();
+    return {};
+  }
   finite(cg);
   const auto p=e.GetPropagate();
   const auto mass=e.GetMassBalance();
@@ -448,7 +453,7 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
   }
 #ifdef JSBSIM_STRUCTURAL_CONTACT
   Structural::Batch observations;
-  const bool observe=e.GetStructuralContact().Current()!=nullptr && !e.Holding();
+  const bool observe=e.GetStructuralContact().Current()!=nullptr;
 #endif
   if(water) {
 #ifdef JSBSIM_STRUCTURAL_CONTACT
@@ -479,17 +484,23 @@ ContactStats QueueMeshContacts(FGFDMExec& e,Vec cg,const Assembly& assembly,
       // upward reserve, independent of art scale or actual watertight volume.
       // Neither water density nor loads represent a specific real vehicle.
       const double pressure=2.2*m*9.81/assembly.impl->volume;
+      // Evaluate the exclusion footprint in the same predicted midpoint
+      // frame as the hull and water query. Targets are already advanced
+      // from their published snapshot to the start of this substep.
+      std::vector<std::array<Vec,3>> exclusions;
+      for(const auto& t:targets) {
+        if(!t.source->excludesWater)continue;
+        exclusions.push_back(t.source->moving?moved(t.geometry,t.motion,.5).p:t.geometry.p);
+      }
       auto isDryTerrain=[&](Vec point,double level) {
-        for(const auto& s:surfaces) if(s.excludesWater&&s.triangles) {
-          for(const auto& t:*s.triangles) {
-            const Vec a=sub(t.b,t.a), b=sub(t.c,t.a), p=sub(point,t.a);
-            const double den=a[0]*b[1]-a[1]*b[0];
-            if(std::abs(den)<eps)continue;
-            const double u=(p[0]*b[1]-p[1]*b[0])/den;
-            const double v=(a[0]*p[1]-a[1]*p[0])/den;
-            if(u>=-eps&&v>=-eps&&u+v<=1.+eps&&t.a[2]+u*a[2]+v*b[2]<level-eps)
-              return true;
-          }
+        for(const auto& t:exclusions) {
+          const Vec a=sub(t[1],t[0]), b=sub(t[2],t[0]), p=sub(point,t[0]);
+          const double den=a[0]*b[1]-a[1]*b[0];
+          if(std::abs(den)<eps)continue;
+          const double u=(p[0]*b[1]-p[1]*b[0])/den;
+          const double v=(a[0]*p[1]-a[1]*p[0])/den;
+          if(u>=-eps&&v>=-eps&&u+v<=1.+eps&&t[0][2]+u*a[2]+v*b[2]<level-eps)
+            return true;
         }
         return false;
       };

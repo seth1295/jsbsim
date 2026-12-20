@@ -2,8 +2,8 @@
 
 Enable `JSBSIM_NATIVE_SUSPENSION` at configure time, then build and run
 `native_suspension_fixture`. It uses a synthetic leg and checks settling,
-the sign of moving-surface friction, and the loss of support when the
-surface is absent. This option defaults off and does not change stock
+the sign of moving-surface friction, zero load when disabled, and free
+strut rebound when active but unsupported. This option defaults off and does not change stock
 JSBSim ground reactions or require third-party libraries.
 
 ## Host integration
@@ -20,10 +20,18 @@ JSBSim ground reactions or require third-party libraries.
 2. Attach the mount to FGFDMExec and stage each physical substep before
    calling `Run()`. Submit one StepInput per leg (active state, controls,
    attachments and optional comparison planes) and design weight in
-   pounds. Active kind 1 means moving support, kind 2 an explicitly
-   supplied sea-level plane fallback, kind 3 fixed support, and 0 disabled.
-   These identifiers describe support and do not enable hull contact.
-   No stage means no new suspension force.
+   pounds. Kind 0 (`Disabled`) stows/disables the leg: do not probe or
+   advance it, and apply zero force and moment. Preserve travel, travel
+   speed and history, and clear instantaneous support/load readings.
+   Kinds 1 (`MovingSupport`), 2 (`PlaneFallback`) and 3
+   (`FixedSupport`) name support planes. Kind 4 (`Airborne`) advances an
+   active/free strut without tyre support. A mesh probe can find support
+   for any active leg; on a miss it uses an explicit kind-2 fallback if
+   supplied, otherwise the leg is airborne. An unsupported but active
+   leg may still produce a strut reaction without tyre load or weight
+   on wheels. `ContactKinds()` returns 0 when no support is carrying
+   load, whether the leg is disabled or airborne. These identifiers do
+   not enable hull contact. No stage means no new suspension force.
 3. For mesh sampling, stage the same static/moving surface records as
    swept contact, including each moving mesh's time, pivot, translation and
    angular velocity. The host owns triangle storage, and must keep it

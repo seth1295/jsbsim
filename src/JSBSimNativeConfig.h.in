@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+#pragma once
+
+// CMake-generated public ABI settings. Use this header from the same
+// installation/build as the library, not from a differently configured copy.
+#cmakedefine01 JSBSIM_CONFIG_SWEPT_CONTACT
+#cmakedefine01 JSBSIM_CONFIG_NATIVE_SUSPENSION
+#cmakedefine01 JSBSIM_CONFIG_STRUCTURAL_CONTACT
+#cmakedefine01 JSBSIM_CONFIG_STATIC_LINK
+
+#if JSBSIM_CONFIG_SWEPT_CONTACT
+# ifndef JSBSIM_SWEPT_CONTACT
+#  define JSBSIM_SWEPT_CONTACT
+# endif
+#elif defined(JSBSIM_SWEPT_CONTACT)
+# error "JSBSIM_SWEPT_CONTACT does not match the installed JSBSim library"
+#endif
+#if JSBSIM_CONFIG_NATIVE_SUSPENSION
+# ifndef JSBSIM_NATIVE_SUSPENSION
+#  define JSBSIM_NATIVE_SUSPENSION
+# endif
+#elif defined(JSBSIM_NATIVE_SUSPENSION)
+# error "JSBSIM_NATIVE_SUSPENSION does not match the installed JSBSim library"
+#endif
+#if JSBSIM_CONFIG_STRUCTURAL_CONTACT
+# ifndef JSBSIM_STRUCTURAL_CONTACT
+#  define JSBSIM_STRUCTURAL_CONTACT
+# endif
+#elif defined(JSBSIM_STRUCTURAL_CONTACT)
+# error "JSBSIM_STRUCTURAL_CONTACT does not match the installed JSBSim library"
+#endif
+#if JSBSIM_CONFIG_STATIC_LINK
+# ifndef JSBSIM_STATIC_LINK
+#  define JSBSIM_STATIC_LINK
+# endif
+#elif defined(_WIN32) && defined(JSBSIM_STATIC_LINK)
+# error "JSBSIM_STATIC_LINK does not match the installed JSBSim library"
+#endif

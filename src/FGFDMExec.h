@@ -219,8 +219,14 @@ public:
 #endif
   // One-frame local NED loads (lbf and lbf*ft). The propagated body transform
   // is applied at the eAircraft aggregation stage, not by a second solver.
-  /// Replace any prior mesh snapshot, including a wet-to-dry or hit-to-miss update.
-  void ClearSweptContactStage() { sweptQueued=false; sweptImpactQueued=false; }
+  /// Drop the whole pending mesh submission: load, impulse and observations.
+  void ClearSweptContactStage() noexcept {
+    sweptQueued=false;
+    sweptImpactQueued=false;
+#ifdef JSBSIM_STRUCTURAL_CONTACT
+    structuralContact.ClearStage();
+#endif
+  }
   void SetSweptContactLoad(const FGColumnVector3& force,const FGColumnVector3& moment) {
     sweptForceNED=force; sweptMomentNED=moment; sweptQueued=true;
   }

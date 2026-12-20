@@ -28,6 +28,16 @@ int main() {
   require(StepLeg(p,s,in).forceNed.x>0);
   in.planeVelocityNed={3,0,0};
   require(StepLeg(p,s,in).forceNed.x<0);
-  in.surfaceKind=0; require(!StepLeg(p,s,in).supported);
-  std::cout<<"PASS signed moving deck friction and unsupported state\n";
+  in.surfaceKind=Disabled;
+  const LegState before=s;
+  const auto disabled=StepLeg(p,s,in);
+  require(!disabled.supported && disabled.dampingN==0.);
+  require(disabled.forceNed.x==0. && disabled.forceNed.y==0. && disabled.forceNed.z==0.);
+  require(s.s==before.s && s.sdot==before.sdot && s.peak==before.peak && s.stage==before.stage);
+  require(!s.wow && s.tyreN==0. && s.strutN==0. && s.side==0. && s.defl==0.);
+  in.surfaceKind=Airborne;
+  const auto free=StepLeg(p,s,in);
+  require(!free.supported && !s.wow && s.tyreN==0.);
+  require(free.forceNed.z!=0. && s.s!=before.s);
+  std::cout<<"PASS signed moving deck friction, disabled zero load and active airborne rebound\n";
 }

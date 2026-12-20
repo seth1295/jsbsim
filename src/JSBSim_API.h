@@ -34,6 +34,14 @@ SENTRY
 #ifndef JSBSIM_API_H
 #define JSBSIM_API_H
 
+/* Configured/installed builds carry their own public ABI settings. A raw
+   source build with no generated header may still supply its own flags. */
+#if defined(__has_include)
+# if __has_include("JSBSimNativeConfig.h")
+#  include "JSBSimNativeConfig.h"
+# endif
+#endif
+
 #if defined(_WIN32) && !defined(JSBSIM_STATIC_LINK)
   #ifdef JSBSIM_EXPORT
     #define JSBSIM_API __declspec(dllexport)

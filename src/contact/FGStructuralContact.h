@@ -52,9 +52,9 @@ class Boundary {
 public:
   void Bind(std::shared_ptr<Provider> p) {
     provider=std::move(p);
-    pending.count=0;
-    pending.overflow=false;
+    ClearStage();
   }
+  void ClearStage() noexcept { pending.count=0; pending.overflow=false; }
   const Provider* Current() const noexcept {return provider.get();}
   void Stage(const Batch& b) noexcept {
     pending.overflow=b.overflow;
@@ -63,8 +63,7 @@ public:
   }
   void Finish(bool active,double dt) noexcept {
     if(active && provider)provider->Commit(++sequence,dt,pending);
-    pending.count=0;
-    pending.overflow=false;
+    ClearStage();
   }
 };
 }
