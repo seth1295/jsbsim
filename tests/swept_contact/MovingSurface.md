@@ -38,8 +38,9 @@ bound on closing motion along the current separating axis, including both
 bodies' angular radii. A moving target is reevaluated at each tested fraction;
 both frame endpoints may be clear even when midstep contact exists. Conservative
 broadphase uses the swept body radius and target rotation/translation bounds.
-For shallow initial contact, the clipped support polygons of each convex hull
-form one constraint per edge-connected, coplanar patch with matching friction.
+For shallow initial support and positive-area swept touchdown, the clipped
+polygons of each convex hull form one constraint per edge-connected,
+coplanar patch with matching friction and a common arrival time.
 Stationary triangles may be split across any number of `Surface` records:
 grouping uses overlapping edge spans inside the loaded footprint (including
 T-junctions), not record identity or the contact centroids' proximity. A gap,
@@ -48,8 +49,14 @@ does not connect two patches. Geometry must meet within a small numerical
 tolerance; a step, crease, or friction boundary is not a tile seam. Each moving
 `Surface` is its own motion owner and cannot merge across records, even where
 snapshots or velocities happen to match. To tessellate one moving platform,
-supply its faces in one record. The time-of-impact path retains its separate
-hard-contact rules. For kinematic surfaces, friction and contact approach speed
+supply its faces in one record. Swept polygons use each touched triangle at
+its resolved time of impact. The entire joined patch must fit within one
+arrival window of 1e-5 substep fractions; initial-tick and in-step contacts
+are never mixed. Zero-area witnesses do not connect area patches. A seam
+point is redundant only if it coincides with a clipped boundary of a
+compatible loaded polygon at that arrival, or repeats the same point.
+A capped two-axis index filters the local clipped spans before exact 3-D
+checks when many triangles touch. This is not impact time splitting. For kinematic surfaces, friction and contact approach speed
 use the relative contact-point velocity, including platform angular motion.
 
 No adaptive hard-impact time splitting or complementary constraint system is
@@ -72,4 +79,6 @@ sweep times, relative deck friction, aerodynamics continuity, 240-tick scrape
 across three triangulations, and legacy gear with the module enabled and idle.
 It also checks centered and off-center tile seams with equal native load and
 torque, reversed submission order, split diagonals and T-junctions, and verifies
-that separate footprints, materials and motion owners stay separate.
+that separate footprints, materials and motion owners stay separate. The
+separate touchdown fixture begins 20 mm above the seam at 15 m/s downward,
+and compares body velocity and angular rates after the actual swept impulse.

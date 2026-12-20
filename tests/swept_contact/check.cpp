@@ -275,12 +275,73 @@ void terrainTileSeams(const char* path) {
   std::cout<<"terrain seams: exact staged/load order parity, diagonal and T-junction, "
               "gap/step/point/remote-edge/material/motion distinctions passed\n";
 }
+void tiledTouchdown(const char* path) {
+  const Assembly body({box({},{.5,.75,.3})});
+  const auto left=pad(-2.,2.,-2.,0.),right=pad(-2.,2.,0.,2.);
+  const auto packed=joined(left,right);
+  const auto reversedLeft=std::vector<Triangle>(left.rbegin(),left.rend());
+  const auto reversedRight=std::vector<Triangle>(right.rbegin(),right.rend());
+  const std::vector<std::vector<Triangle>> facets{{packed[0]},{packed[1]},{packed[2]},{packed[3]}};
+  const std::vector<Surface> onePerRecord{{&facets[2]},{&facets[0]},{&facets[3]},{&facets[1]}};
+  struct Touchdown {ContactStats contact; FGColumnVector3 velocity,rates;};
+  auto drop=[&](Vec cg,const std::vector<Surface>& terrain) {
+    FGFDMExec e;setup(e,path,1./480.);
+    auto ic=e.GetIC();
+    ic->SetVNorthFpsIC(0.);ic->SetVDownFpsIC(15./.3048);
+    ic->SetPhiDegIC(0.);ic->SetThetaDegIC(0.);ic->SetPsiDegIC(0.);
+    CHECK(e.RunIC());
+    const auto stats=QueueMeshContacts(e,cg,body,terrain);
+    // This must be a real swept arrival, not a supported t=0 load.
+    CHECK(stats.earliest>.60 && stats.earliest<.68);
+    run(e);
+    CHECK(e.GetAircraft()->in.ExternalForce.Magnitude()==0.);
+    CHECK(e.GetAircraft()->in.ExternalMoment.Magnitude()==0.);
+    return Touchdown{stats,e.GetPropagate()->GetVel(),e.GetPropagate()->GetPQR()};
+  };
+  for(double offset:{0.,-.2,.2}) {
+    const Vec cg{0.,offset,-.32}; // 20 mm clear at t=0
+    const auto one=drop(cg,{{&packed}});
+    CHECK(one.contact.constraints==1 && one.contact.staticConstraints==1);
+    CHECK(std::abs(one.velocity(3))<1.);
+    if(!offset)CHECK(std::abs(one.rates(1))<1.e-4);
+    for(const auto& order:std::vector<std::vector<Surface>>{
+        {{&left},{&right}},{{&reversedRight},{&reversedLeft}},onePerRecord}) {
+      const auto two=drop(cg,order);
+      std::cout<<"hard touchdown E="<<offset<<" at fraction="<<two.contact.earliest
+               <<" constraints packed/tiled="<<one.contact.constraints<<'/'<<two.contact.constraints
+               <<" vD_ft_s="<<one.velocity(3)<<'/'<<two.velocity(3)
+               <<" p_rad_s="<<one.rates(1)<<'/'<<two.rates(1)<<'\n';
+      CHECK(two.contact.constraints==1 && two.contact.staticConstraints==1);
+      CHECK(two.contact.earliest==one.contact.earliest);
+      CHECK(two.contact.forceNED==one.contact.forceNED && two.contact.momentNED==one.contact.momentNED);
+      CHECK(two.velocity==one.velocity && two.rates==one.rates);
+    }
+  }
+
+  const Vec cg{0.,0.,-.32};
+  Surface leftSurface{&left},differentFriction{&right};
+  differentFriction.friction=.1;
+  const auto mu=drop(cg,{leftSurface,differentFriction});
+  CHECK(mu.contact.constraints==2);
+  Surface movingA{&left},movingB{&right};
+  movingA.moving=movingB.moving=true;
+  const auto independent=drop(cg,{movingA,movingB});
+  CHECK(independent.contact.constraints==2 && independent.contact.movingConstraints==2);
+  const auto gappedLeft=pad(-2.,2.,-2.,-.02),gappedRight=pad(-2.,2.,.02,2.);
+  const auto gapped=joined(gappedLeft,gappedRight);
+  CHECK(drop(cg,{{&gapped}}).contact.constraints==2);
+  // Right tile is lower: independent TOIs, not a coplanar manifold.
+  const auto lower=pad(-2.,2.,0.,2.,.002);
+  CHECK(drop(cg,{{&left},{&lower}}).contact.constraints==2);
+  std::cout<<"hard touchdown tiling/order and material/motion/gap/arrival separation passed\n";
+}
 int main(int argc,char** argv) {
   try {
     CHECK(argc==2);
     waves(argv[1]);
     movingExclusion(argv[1]);
     terrainTileSeams(argv[1]);
+    tiledTouchdown(argv[1]);
     std::cout<<std::setprecision(12);
     constexpr double angle=.5235987755982988;
     const Hull beam=box({0,1,0},{.15,1,.04});
